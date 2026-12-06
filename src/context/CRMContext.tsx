@@ -1724,7 +1724,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // Persistencia local de caché operativa (nunca persistir rol ni sesión)
+  // Persistencia local de caché operativa (nunca persistir rol ni sesión; omitir imágenes base64 pesadas para no saturar los 5 MB de localStorage)
+  const stripBase64Photos = (arr?: string[]) =>
+    Array.isArray(arr) ? arr.filter((p) => typeof p === 'string' && !p.startsWith('data:image/')) : [];
+
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
   }, [customers]);
@@ -1734,7 +1737,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [motorcycles]);
 
   useEffect(() => {
-    safeSetLocalStorage(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    const lightOrders = orders.map((o) => ({
+      ...o,
+      checkIn: {
+        ...o.checkIn,
+        photos: stripBase64Photos(o.checkIn?.photos),
+      },
+      diagnosticPhotos: stripBase64Photos(o.diagnosticPhotos),
+      additionalFindings: Array.isArray(o.additionalFindings)
+        ? o.additionalFindings.map((f) => ({
+            ...f,
+            photos: stripBase64Photos(f.photos),
+          }))
+        : [],
+    }));
+    safeSetLocalStorage(STORAGE_KEYS.ORDERS, JSON.stringify(lightOrders));
   }, [orders]);
 
   useEffect(() => {
@@ -1782,7 +1799,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [inventoryMovements]);
 
   useEffect(() => {
-    safeSetLocalStorage(STORAGE_KEYS.WARRANTIES, JSON.stringify(brandWarranties));
+    const lightWarranties = brandWarranties.map((w) => ({
+      ...w,
+      evidencePhotos: stripBase64Photos(w.evidencePhotos),
+    }));
+    safeSetLocalStorage(STORAGE_KEYS.WARRANTIES, JSON.stringify(lightWarranties));
   }, [brandWarranties]);
 
   useEffect(() => {
@@ -1790,7 +1811,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [complaints]);
 
   useEffect(() => {
-    safeSetLocalStorage(STORAGE_KEYS.BRAND_CONTROL, JSON.stringify(brandControlData));
+    const stripBrandList = <T extends Record<string, any>>(list: T[]): T[] =>
+      (list || []).map((rec) =>
+        Array.isArray(rec.evidencePhotos)
+          ? { ...rec, evidencePhotos: stripBase64Photos(rec.evidencePhotos) }
+          : rec
+      );
+    const lightBrandControl: BrandControlData = {
+      vento: stripBrandList(brandControlData.vento),
+      dinamo: stripBrandList(brandControlData.dinamo),
+      mb: stripBrandList(brandControlData.mb),
+      bds: stripBrandList(brandControlData.bds),
+      veloci: stripBrandList(brandControlData.veloci),
+      carabela: stripBrandList(brandControlData.carabela),
+    };
+    safeSetLocalStorage(STORAGE_KEYS.BRAND_CONTROL, JSON.stringify(lightBrandControl));
   }, [brandControlData]);
 
   const setRole = (newRole: UserRole | null) => {

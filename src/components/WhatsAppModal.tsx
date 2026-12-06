@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ServiceOrder } from '../types/crm';
 import { useCRM } from '../context/CRMContext';
 import { MessageCircle, Copy, Check, Send, X } from 'lucide-react';
+import { getOrderBalance } from '../lib/security';
 
 interface WhatsAppModalProps {
   order: ServiceOrder;
@@ -19,6 +20,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
   const [copied, setCopied] = useState(false);
 
   const cleanPhone = order.customerPhone.replace(/[^0-9]/g, '');
+  const balanceDue = getOrderBalance(order);
 
   const templates: Record<string, { label: string; text: string }> = {
     checkin: {
@@ -31,7 +33,7 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
     },
     ready: {
       label: '3. Moto Lista para Entrega',
-      text: `¡Buenas noticias ${order.customerName}! 🎉🏍️\nTu motocicleta *${order.motorcycleInfo.brand} ${order.motorcycleInfo.model}* (Placa: ${order.motorcycleInfo.plate}) ya está lista, inspeccionada y lavada para su entrega en *${settings.workshopName}*.\n\n📄 *Orden:* ${order.id}\n💵 *Saldo a liquidar:* $${Math.max(0, order.total - (order.deposit || 0)).toLocaleString()} MXN\n📍 *Ubicación:* ${settings.address}\n\n¡Te esperamos para la entrega y prueba final!`,
+      text: `¡Buenas noticias ${order.customerName}! 🎉🏍️\nTu motocicleta *${order.motorcycleInfo.brand} ${order.motorcycleInfo.model}* (Placa: ${order.motorcycleInfo.plate}) ya está lista, inspeccionada y lavada para su entrega en *${settings.workshopName}*.\n\n📄 *Orden:* ${order.id}\n💵 *Saldo a liquidar:* ${balanceDue > 0 ? `$${balanceDue.toLocaleString()} MXN` : 'Liquidado ($0 MXN)'}\n📍 *Ubicación:* ${settings.address}\n\n¡Te esperamos para la entrega y prueba final!`,
     },
     survey: {
       label: '4. Encuesta de Satisfacción',
@@ -44,16 +46,12 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
   };
 
   const currentMessage = templates[templateType]?.text || '';
+  const whatsAppUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(currentMessage)}`;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(currentMessage);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleSendWhatsApp = () => {
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(currentMessage)}`;
-    window.open(url, '_blank');
   };
 
   return (
@@ -127,13 +125,15 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
               {copied ? <Check className="w-3.5 h-3.5 text-[#DD040F]" /> : <Copy className="w-3.5 h-3.5 text-[#AAA8A9]" />}
               <span>{copied ? 'Copiado' : 'Copiar Texto'}</span>
             </button>
-            <button
-              onClick={handleSendWhatsApp}
+            <a
+              href={whatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[#DD040F] hover:bg-[#b5030c] text-white shadow-md shadow-[#DD040F]/20 transition cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span>Abrir WhatsApp</span>
-            </button>
+            </a>
           </div>
         </div>
       </div>

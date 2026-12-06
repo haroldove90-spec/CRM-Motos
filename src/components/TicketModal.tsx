@@ -3,6 +3,7 @@ import { ServiceOrder } from '../types/crm';
 import { useCRM } from '../context/CRMContext';
 import { Printer, X, Share2, CheckCircle2 } from 'lucide-react';
 import { CRMLogo } from './CRMLogo';
+import { getOrderBalance, getOrderPaidAmount } from '../lib/security';
 
 interface TicketModalProps {
   order: ServiceOrder;
@@ -16,15 +17,13 @@ export const TicketModal: React.FC<TicketModalProps> = ({ order, onClose }) => {
     window.print();
   };
 
-  const balanceDue = Math.max(0, order.total - (order.deposit || 0));
+  const totalPaid = getOrderPaidAmount(order);
+  const balanceDue = getOrderBalance(order);
 
-  const shareText = `*COMPROBANTE ORDEN ${order.id}*\n*Taller:* ${settings.workshopName}\n*Cliente:* ${order.customerName}\n*Moto:* ${order.motorcycleInfo.brand} ${order.motorcycleInfo.model} (${order.motorcycleInfo.plate})\n*Estado:* ${order.status.toUpperCase()}\n*Total:* $${order.total.toLocaleString()} MXN\n*Saldo:* $${balanceDue.toLocaleString()} MXN\n\nVer seguimiento en vivo de tu moto aquí: ${window.location.origin}`;
+  const shareText = `*COMPROBANTE ORDEN ${order.id}*\n*Taller:* ${settings.workshopName}\n*Cliente:* ${order.customerName}\n*Moto:* ${order.motorcycleInfo.brand} ${order.motorcycleInfo.model} (${order.motorcycleInfo.plate})\n*Estado:* ${order.status.toUpperCase()}\n*Total:* $${order.total.toLocaleString()} MXN\n*Pagado:* $${totalPaid.toLocaleString()} MXN\n*Saldo:* $${balanceDue.toLocaleString()} MXN\n\nVer seguimiento en vivo de tu moto aquí: ${window.location.origin}`;
 
-  const handleWhatsApp = () => {
-    const cleanPhone = order.customerPhone.replace(/[^0-9]/g, '');
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(shareText)}`;
-    window.open(url, '_blank');
-  };
+  const cleanPhone = order.customerPhone.replace(/[^0-9]/g, '');
+  const whatsAppUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(shareText)}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/80 backdrop-blur-xs p-3 sm:p-6 overflow-y-auto">
@@ -38,13 +37,15 @@ export const TicketModal: React.FC<TicketModalProps> = ({ order, onClose }) => {
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              onClick={handleWhatsApp}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#010101] hover:bg-[#1f1f1f] border border-[#AAA8A9]/40 text-white text-xs font-semibold transition"
+            <a
+              href={whatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#010101] hover:bg-[#1f1f1f] border border-[#AAA8A9]/40 text-white text-xs font-semibold transition cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5 text-[#DD040F]" />
               <span>WhatsApp</span>
-            </button>
+            </a>
             <button
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-semibold transition"
@@ -186,7 +187,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({ order, onClose }) => {
               </div>
               <div className="flex justify-between text-neutral-700 font-medium">
                 <span>Anticipo / Pagos:</span>
-                <span className="font-mono">-${(order.deposit || 0).toLocaleString()}</span>
+                <span className="font-mono">-${totalPaid.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-[#010101] font-extrabold text-sm pt-1 border-t-2 border-[#010101]">
                 <span>Saldo Pendiente:</span>

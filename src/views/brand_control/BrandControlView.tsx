@@ -29,8 +29,10 @@ import {
   Hash,
   DollarSign,
   Calendar,
+  Camera,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { PhotoEvidenceUploader } from '../../components/PhotoEvidenceUploader';
 
 interface BrandConfig {
   key: BrandControlKey;
@@ -149,6 +151,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [viewRecord, setViewRecord] = useState<any | null>(null);
   const [editRecord, setEditRecord] = useState<any | null>(null);
+  const [evidenceRecordId, setEvidenceRecordId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Form State
@@ -157,6 +160,12 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
 
   const currentBrandConfig = BRANDS.find((b) => b.key === activeBrand) || BRANDS[0];
   const records: any[] = (brandControlData[activeBrand] || []) as any[];
+  const activeEvidenceRecord = evidenceRecordId
+    ? records.find((r: any) => r.id === evidenceRecordId) || null
+    : null;
+  const activeViewRecord = viewRecord
+    ? records.find((r: any) => r.id === viewRecord.id) || viewRecord
+    : null;
 
   // Filtered records
   const filteredRecords: any[] = records.filter((r: any) => {
@@ -731,6 +740,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
                           <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica (VIN, unidad, póliza)"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
+                          <button
                             onClick={() => setViewRecord(r)}
                             title="Ver detalle"
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600 hover:text-neutral-900"
@@ -820,6 +840,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
                           <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica (Chasis, unidad, póliza)"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
+                          <button
                             onClick={() => setViewRecord(r)}
                             title="Ver detalle"
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600"
@@ -905,6 +936,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
                           <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
+                          <button
                             onClick={() => setViewRecord(r)}
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600"
                           >
@@ -981,6 +1023,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
                           <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
+                          <button
                             onClick={() => setViewRecord(r)}
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600"
                           >
@@ -1051,6 +1104,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
                           <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
+                          <button
                             onClick={() => setViewRecord(r)}
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600"
                           >
@@ -1120,6 +1184,17 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1.5 font-sans">
+                          <button
+                            type="button"
+                            onClick={() => setEvidenceRecordId(r.id)}
+                            title="Evidencia fotográfica"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-1 hover:bg-neutral-100 rounded text-neutral-700 hover:text-[#DD040F] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {Array.isArray(r.evidencePhotos) && r.evidencePhotos.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold tabular-nums">{r.evidencePhotos.length}</span>
+                            )}
+                          </button>
                           <button
                             onClick={() => setViewRecord(r)}
                             className="p-1 hover:bg-neutral-100 rounded text-neutral-600"
@@ -1857,6 +1932,19 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                 </>
               )}
 
+              {/* Evidencia Fotográfica compartida para todas las marcas */}
+              <div className="p-3 rounded-xl bg-[#F8F9FA] border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={Array.isArray(formData.evidencePhotos) ? formData.evidencePhotos : []}
+                  onChange={(nextPhotos) => setFormData({ ...formData, evidencePhotos: nextPhotos })}
+                  title={`Evidencia Fotográfica · ${currentBrandConfig.name}`}
+                  subtitle="Toma o sube fotos de VIN/chasis, unidad armada, póliza o daño reportado."
+                  maxPhotos={8}
+                  compact
+                  emptyText="Opcional: adjunta fotos de respaldo para esta unidad."
+                />
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-neutral-200">
                 <button
                   type="button"
@@ -1881,10 +1969,10 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
       )}
 
       {/* VIEW DETAILS MODAL */}
-      {viewRecord && (
+      {activeViewRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-neutral-200">
-            <div className={`px-5 py-4 text-white flex items-center justify-between ${currentBrandConfig.tabBg}`}>
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden border border-neutral-200">
+            <div className={`px-5 py-4 text-white flex items-center justify-between shrink-0 ${currentBrandConfig.tabBg}`}>
               <div className="flex items-center gap-2">
                 <Eye className="w-4 h-4" />
                 <h3 className="font-black text-sm">
@@ -1893,13 +1981,13 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
               </div>
               <button
                 onClick={() => setViewRecord(null)}
-                className="text-white/80 hover:text-white font-bold"
+                className="text-white/80 hover:text-white font-bold cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-xs">
+            <div className="p-5 space-y-3 text-xs overflow-y-auto">
               <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-200 space-y-2">
                 <div className="flex justify-between border-b pb-1.5 border-neutral-200">
                   <span className="text-neutral-500 font-bold">VIN / CHASIS:</span>
@@ -1981,14 +2069,29 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                     {viewRecord.cobrado || viewRecord.pagado}
                   </span>
                 </div>
-                {(viewRecord.estados || viewRecord.estado) && (
+                {(activeViewRecord.estados || activeViewRecord.estado) && (
                   <div className="flex justify-between pt-1">
                     <span className="text-neutral-500 font-bold">ESTADO OFICIAL:</span>
                     <span className="font-bold text-neutral-900 px-2 py-0.5 bg-neutral-200 rounded">
-                      {viewRecord.estados || viewRecord.estado}
+                      {activeViewRecord.estados || activeViewRecord.estado}
                     </span>
                   </div>
                 )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#F8F9FA] border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={Array.isArray(activeViewRecord.evidencePhotos) ? activeViewRecord.evidencePhotos : []}
+                  onChange={(nextPhotos) => {
+                    updateBrandControlRecord(activeBrand, activeViewRecord.id, { evidencePhotos: nextPhotos });
+                    showToast(`Evidencia fotográfica de ${currentBrandConfig.name} guardada.`, 'success');
+                  }}
+                  title="Evidencia Fotográfica de la Unidad"
+                  subtitle="Captura VIN, armado, activación o respaldo para facturación a planta."
+                  maxPhotos={8}
+                  compact
+                  emptyText="Sin fotos adjuntas todavía."
+                />
               </div>
 
               <div className="flex justify-end pt-2">
@@ -1999,6 +2102,53 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                   Cerrar
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EVIDENCIA FOTOGRÁFICA RÁPIDA POR REGISTRO */}
+      {activeEvidenceRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden border border-neutral-200">
+            <div className={`px-5 py-4 text-white flex items-center justify-between shrink-0 ${currentBrandConfig.tabBg}`}>
+              <div>
+                <h3 className="font-black text-sm">
+                  Evidencia Fotográfica · {currentBrandConfig.name}
+                </h3>
+                <p className="text-[11px] opacity-85 font-mono">
+                  {activeEvidenceRecord.vin || activeEvidenceRecord.chasis || 'S/VIN'} · {activeEvidenceRecord.modelo || 'Unidad'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEvidenceRecordId(null)}
+                className="text-white/80 hover:text-white font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto">
+              <PhotoEvidenceUploader
+                photos={Array.isArray(activeEvidenceRecord.evidencePhotos) ? activeEvidenceRecord.evidencePhotos : []}
+                onChange={(nextPhotos) => {
+                  updateBrandControlRecord(activeBrand, activeEvidenceRecord.id, { evidencePhotos: nextPhotos });
+                  showToast(`Evidencia fotográfica de ${currentBrandConfig.name} sincronizada.`, 'success');
+                }}
+                title="Fotos de Control de Marca (VIN, Póliza, Armado / Daños)"
+                subtitle="Las fotos se comprimen y sincronizan automáticamente con Supabase."
+                maxPhotos={10}
+                emptyText="Toma una foto con la cámara o sube imágenes desde galería para esta unidad."
+              />
+            </div>
+            <div className="px-5 py-3 border-t border-neutral-100 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setEvidenceRecordId(null)}
+                className="px-4 py-2 rounded-xl bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Cerrar
+              </button>
             </div>
           </div>
         </div>
