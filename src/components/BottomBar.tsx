@@ -7,6 +7,7 @@ interface BottomBarProps {
   currentRole: UserRole;
   activeModule: string;
   onSelectModule: (moduleId: string) => void;
+  moduleBadges?: Record<string, number | string | undefined>;
 }
 
 const BRAND_STYLES: Record<string, { activeBg: string; text: string; activeRing: string; label: string }> = {
@@ -22,6 +23,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   currentRole,
   activeModule,
   onSelectModule,
+  moduleBadges = {},
 }) => {
   const items = getNavItemsForRole(currentRole);
 
@@ -32,21 +34,30 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         <div className="flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto no-scrollbar max-w-2xl mx-auto">
           {items.map((item) => {
             const isActive = activeModule === item.id;
-            if (item.id === 'profile') {
-              const ProfileIcon = item.icon;
+            const badgeCount = typeof moduleBadges[item.id] === 'number' ? (moduleBadges[item.id] as number) : 0;
+
+            if (item.id === 'profile' || item.id === 'notifications') {
+              const SpecialIcon = item.icon;
               return (
                 <button
                   key={item.id}
                   onClick={() => onSelectModule(item.id)}
-                  className={`shrink-0 min-w-[58px] py-2 px-2 rounded-xl transition flex items-center justify-center gap-1 cursor-pointer ${
+                  className={`relative shrink-0 min-w-[62px] py-2 px-2 rounded-xl transition flex items-center justify-center gap-1 cursor-pointer ${
                     isActive
                       ? 'bg-[#DD040F] text-white ring-2 ring-[#DD040F]/60 font-black'
                       : 'bg-[#141414] text-[#AAA8A9] hover:text-white hover:bg-[#202020] border border-neutral-800'
                   }`}
                   title={item.label}
                 >
-                  <ProfileIcon className="w-3.5 h-3.5" />
-                  <span className="text-[11px] font-bold">Perfil</span>
+                  <SpecialIcon className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-bold">
+                    {item.id === 'notifications' ? 'Alertas' : 'Perfil'}
+                  </span>
+                  {badgeCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-[#DD040F] text-white text-[9px] font-black">
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             }
@@ -90,6 +101,8 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = activeModule === item.id;
+          const badgeCount = typeof moduleBadges[item.id] === 'number' ? (moduleBadges[item.id] as number) : 0;
+
           return (
             <button
               key={item.id}
@@ -102,14 +115,19 @@ export const BottomBar: React.FC<BottomBarProps> = ({
               title={item.label}
             >
               <div
-                className={`p-1.5 rounded-lg transition ${
+                className={`relative p-1.5 rounded-lg transition ${
                   isActive ? 'bg-[#DD040F] text-white shadow-sm shadow-[#DD040F]/40' : 'text-[#AAA8A9]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full bg-[#DD040F] text-white text-[9px] font-black flex items-center justify-center border border-[#010101]">
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
+                )}
               </div>
               <span className="text-[10px] mt-0.5 tracking-tight truncate max-w-[66px]">
-                {item.label.split(' ')[0]}
+                {item.id === 'notifications' ? 'Alertas' : item.label.split(' ')[0]}
               </span>
             </button>
           );

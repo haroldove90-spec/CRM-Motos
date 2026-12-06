@@ -482,6 +482,29 @@ CREATE TABLE IF NOT EXISTS brand_control_records (
 );
 
 -- ============================================================================
+-- 18. NOTIFICACIONES EN TIEMPO REAL ENTRE ROLES
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    target_role TEXT NOT NULL CHECK (target_role IN ('admin', 'reception', 'mechanic', 'warehouse', 'brand_control', 'client')),
+    target_user_id TEXT,
+    sender_role TEXT NOT NULL DEFAULT 'system',
+    sender_name TEXT NOT NULL DEFAULT 'Sistema QROMOTOS',
+    category TEXT NOT NULL DEFAULT 'sistema',
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'alta', 'urgente')),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    target_module TEXT,
+    reference_id TEXT,
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    read_at TIMESTAMPTZ,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE notifications REPLICA IDENTITY FULL;
+
+-- ============================================================================
 -- ÍNDICES DE RENDIMIENTO
 -- ============================================================================
 CREATE INDEX IF NOT EXISTS idx_inventory_clave ON inventory(clave);
@@ -491,6 +514,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON service_orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON service_orders(customer_id);
 CREATE INDEX IF NOT EXISTS idx_brand_control_brand ON brand_control_records(brand);
 CREATE INDEX IF NOT EXISTS idx_brand_control_vin ON brand_control_records(vin_or_chassis);
+CREATE INDEX IF NOT EXISTS idx_notifications_role_created ON notifications(target_role, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(target_user_id);
 
 -- ============================================================================
 -- TRIGGER AUTOMÁTICO DE UPDATED_AT PARA INVENTARIO
@@ -524,7 +549,7 @@ DECLARE
         'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
         'supplier_invoices', 'payroll_records', 'cash_cuts', 'counter_sales',
         'inventory_movements', 'brand_warranties', 'customer_complaints',
-        'brand_control_records'
+        'brand_control_records', 'notifications'
     ];
 BEGIN
     FOREACH tbl IN ARRAY tables LOOP
@@ -545,7 +570,7 @@ DECLARE
         'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
         'supplier_invoices', 'payroll_records', 'cash_cuts', 'counter_sales',
         'inventory_movements', 'brand_warranties', 'customer_complaints',
-        'brand_control_records'
+        'brand_control_records', 'notifications'
     ];
 BEGIN
     FOREACH tbl IN ARRAY rt_tables LOOP
@@ -1121,6 +1146,30 @@ BEGIN
         WHERE id = v_order.id
         RETURNING * INTO v_order;
 
+        INSERT INTO notifications (
+            id, target_role, sender_role, sender_name, category, priority,
+            title, message, target_module, reference_id, is_read, is_sample
+        ) VALUES (
+            'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-rec',
+            'reception', 'client', v_order.customer_name, 'aprobacion_cliente', 'alta',
+            'Cliente actualizó aprobación de cotización',
+            v_order.customer_name || ' actualizó los conceptos aprobados de la orden OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || ' (Total: $' || v_total::TEXT || ').',
+            'kanban', v_order.id, FALSE, FALSE
+        );
+
+        IF COALESCE(v_order.assigned_mechanic_id, '') <> '' THEN
+            INSERT INTO notifications (
+                id, target_role, target_user_id, sender_role, sender_name, category, priority,
+                title, message, target_module, reference_id, is_read, is_sample
+            ) VALUES (
+                'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-mec',
+                'mechanic', v_order.assigned_mechanic_id, 'client', v_order.customer_name, 'aprobacion_cliente', 'alta',
+                'Actualización de aprobación del cliente',
+                v_order.customer_name || ' actualizó conceptos de la orden OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || '.',
+                'my_jobs', v_order.id, FALSE, FALSE
+            );
+        END IF;
+
         RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
 
     ELSIF p_action = 'approve_finding' THEN
@@ -1173,6 +1222,30 @@ BEGIN
         WHERE id = v_order.id
         RETURNING * INTO v_order;
 
+        INSERT INTO notifications (
+            id, target_role, sender_role, sender_name, category, priority,
+            title, message, target_module, reference_id, is_read, is_sample
+        ) VALUES (
+            'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-frec',
+            'reception', 'client', v_order.customer_name, 'aprobacion_cliente', 'alta',
+            'Trabajo adicional aprobado por el cliente',
+            v_order.customer_name || ' autorizó "' || COALESCE(v_finding->>'description', 'Adicional') || '" en OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || '.',
+            'kanban', v_order.id, FALSE, FALSE
+        );
+
+        IF COALESCE(v_order.assigned_mechanic_id, '') <> '' THEN
+            INSERT INTO notifications (
+                id, target_role, target_user_id, sender_role, sender_name, category, priority,
+                title, message, target_module, reference_id, is_read, is_sample
+            ) VALUES (
+                'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-fmec',
+                'mechanic', v_order.assigned_mechanic_id, 'client', v_order.customer_name, 'aprobacion_cliente', 'alta',
+                'Adicional autorizado: puedes proceder',
+                v_order.customer_name || ' aprobó "' || COALESCE(v_finding->>'description', 'Adicional') || '" en OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || '.',
+                'findings', v_order.id, FALSE, FALSE
+            );
+        END IF;
+
         RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
 
     ELSIF p_action = 'submit_rating' THEN
@@ -1188,6 +1261,19 @@ BEGIN
             updated_at = NOW()
         WHERE id = v_order.id
         RETURNING * INTO v_order;
+
+        IF v_stars <= 3 THEN
+            INSERT INTO notifications (
+                id, target_role, sender_role, sender_name, category, priority,
+                title, message, target_module, reference_id, is_read, is_sample
+            ) VALUES (
+                'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-rat',
+                'admin', 'client', v_order.customer_name, 'queja_cliente', 'urgente',
+                'Calificación baja recibida (' || v_stars::TEXT || '/5 ★)',
+                v_order.customer_name || ' calificó OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || ' con ' || v_stars::TEXT || ' estrellas. ' || COALESCE(v_comment, ''),
+                'complaints', v_order.id, FALSE, FALSE
+            );
+        END IF;
 
         RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
 
@@ -1213,6 +1299,24 @@ BEGIN
             FALSE
         )
         RETURNING * INTO v_cmp;
+
+        INSERT INTO notifications (
+            id, target_role, sender_role, sender_name, category, priority,
+            title, message, target_module, reference_id, is_read, is_sample
+        ) VALUES (
+            'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-cadm',
+            'admin', 'client', v_order.customer_name, 'queja_cliente', 'urgente',
+            'Nueva queja / reporte desde Portal Cliente',
+            v_order.customer_name || ' reportó en OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || ': ' || LEFT(TRIM(p_payload->>'description'), 140),
+            'complaints', v_cmp_id, FALSE, FALSE
+        ),
+        (
+            'ntf-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT || '-crec',
+            'reception', 'client', v_order.customer_name, 'queja_cliente', 'urgente',
+            'Nueva queja / reporte de cliente',
+            v_order.customer_name || ' reportó en OS-' || COALESCE(v_order.order_number::TEXT, v_order.id) || ': ' || LEFT(TRIM(p_payload->>'description'), 140),
+            'complaints', v_cmp_id, FALSE, FALSE
+        );
 
         RETURN jsonb_build_object('ok', true, 'complaint', to_jsonb(v_cmp));
     END IF;

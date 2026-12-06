@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { CRMProvider, useCRM } from './context/CRMContext';
-import { UserRole } from './types/crm';
+import { AppNotification, UserRole } from './types/crm';
 import { LoginView } from './components/LoginView';
 import { ProfileView } from './components/ProfileView';
+import { NotificationsView } from './components/NotificationsView';
+import { FloatingNotifications } from './components/FloatingNotifications';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/BottomBar';
@@ -56,16 +58,83 @@ const GlobalToast: React.FC = () => {
 };
 
 const MainApp: React.FC = () => {
-  const { authUser, isAdminUser, role, setRole, logout } = useCRM();
+  const {
+    authUser,
+    isAdminUser,
+    role,
+    setRole,
+    logout,
+    orders,
+    inventory,
+    complaints,
+    unreadNotificationsCount,
+  } = useCRM();
   const [activeModule, setActiveModule] = useState<string>('dashboard');
+  const pendingModuleRef = useRef<string | null>(null);
   const isOnline = useOnlineStatus();
 
-  // Whenever the active role changes, reset to that role's primary module
+  // Whenever the active role changes, switch to pending module (if navigating from a notification) or default module
   useEffect(() => {
     if (role) {
-      setActiveModule(ROLE_DEFAULT_MODULE[role] || 'dashboard');
+      if (pendingModuleRef.current) {
+        setActiveModule(pendingModuleRef.current);
+        pendingModuleRef.current = null;
+      } else {
+        setActiveModule(ROLE_DEFAULT_MODULE[role] || 'dashboard');
+      }
     }
   }, [role]);
+
+  const handleNotificationNavigate = useCallback(
+    (notif: AppNotification) => {
+      const targetMod = notif.targetModule || 'notifications';
+      if (isAdminUser && notif.targetRole !== role && notif.targetRole !== 'client') {
+        pendingModuleRef.current = targetMod;
+        setRole(notif.targetRole);
+      } else {
+        setActiveModule(targetMod);
+      }
+    },
+    [isAdminUser, role, setRole]
+  );
+
+  // Live operational badge counts for Sidebar & BottomBar
+  const moduleBadges = useMemo<Record<string, number | undefined>>(() => {
+    if (!authUser || role === 'client') return {};
+
+    const pendingPartsRequests = orders.reduce((acc, o) => {
+      if (o.status === 'entregado') return acc;
+      const undispensed = (o.items || []).filter((i) => i.type === 'repuesto' && !i.isDispensed).length;
+      return acc + undispensed;
+    }, 0);
+
+    const lowStockCount = inventory.filter((item) => item.stock <= (item.minStock || 0)).length;
+
+    const receptionAlertsCount = orders.filter(
+      (o) =>
+        o.status === 'listo_entrega' ||
+        (o.additionalFindings || []).some((f) => !f.approvedByClient)
+    ).length;
+
+    const myActiveJobsCount = orders.filter((o) => {
+      if (o.status === 'entregado') return false;
+      if (authUser.role === 'mechanic') {
+        return o.assignedMechanicId === authUser.id;
+      }
+      return Boolean(o.assignedMechanicId);
+    }).length;
+
+    const openComplaintsCount = complaints.filter((c) => c.status !== 'resuelta').length;
+
+    return {
+      notifications: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+      requests: pendingPartsRequests > 0 ? pendingPartsRequests : undefined,
+      low_stock: lowStockCount > 0 ? lowStockCount : undefined,
+      alerts: receptionAlertsCount > 0 ? receptionAlertsCount : undefined,
+      my_jobs: myActiveJobsCount > 0 ? myActiveJobsCount : undefined,
+      complaints: openComplaintsCount > 0 ? openComplaintsCount : undefined,
+    };
+  }, [authUser, role, orders, inventory, complaints, unreadNotificationsCount]);
 
   // Sistema 100% privado: si no hay sesión autenticada, mostrar únicamente el formulario de inicio de sesión
   if (!authUser || !role) {
@@ -77,10 +146,14 @@ const MainApp: React.FC = () => {
     );
   }
 
-  // Render view corresponding to active role (or unified ProfileView across all roles)
+  // Render view corresponding to active role (or unified ProfileView / NotificationsView)
   const renderRoleView = () => {
     if (activeModule === 'profile') {
       return <ProfileView />;
+    }
+
+    if (activeModule === 'notifications' && role !== 'client') {
+      return <NotificationsView onNavigate={handleNotificationNavigate} />;
     }
 
     switch (role) {
@@ -165,6 +238,8 @@ const MainApp: React.FC = () => {
       <Header
         currentRole={role}
         onOpenProfile={() => setActiveModule('profile')}
+        onOpenNotifications={() => setActiveModule('notifications')}
+        onNavigateNotification={handleNotificationNavigate}
       />
 
       {/* Main Workspace with Desktop Sidebar */}
@@ -179,6 +254,7 @@ const MainApp: React.FC = () => {
           onReturnToAdmin={() => setRole('admin')}
           userName={authUser.fullName}
           username={authUser.username}
+          moduleBadges={moduleBadges}
         />
 
         {/* Dynamic Center Work Area with responsive margins */}
@@ -192,7 +268,11 @@ const MainApp: React.FC = () => {
         currentRole={role}
         activeModule={activeModule}
         onSelectModule={(mod) => setActiveModule(mod)}
+        moduleBadges={moduleBadges}
       />
+
+      {/* Floating Real-Time Notification Popups with Sound Beep (Staff only) */}
+      {role !== 'client' && <FloatingNotifications onNavigate={handleNotificationNavigate} />}
 
       {/* Global Floating Toast */}
       <GlobalToast />

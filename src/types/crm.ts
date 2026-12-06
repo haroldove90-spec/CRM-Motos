@@ -632,3 +632,39 @@ export interface BrandControlData {
   veloci: BrandVelociRecord[];
   carabela: BrandCarabelaRecord[];
 }
+
+// ============================================================================
+// SISTEMA DE NOTIFICACIONES EN TIEMPO REAL ENTRE ROLES
+// ============================================================================
+export type NotificationCategory =
+  | 'orden_asignada'
+  | 'solicitud_refaccion'
+  | 'refaccion_surtida'
+  | 'hallazgo_adicional'
+  | 'listo_entrega'
+  | 'aprobacion_cliente'
+  | 'queja_cliente'
+  | 'garantia_marca'
+  | 'stock_bajo'
+  | 'mensaje_interno'
+  | 'sistema';
+
+export type NotificationPriority = 'normal' | 'alta' | 'urgente';
+
+export interface AppNotification {
+  id: string;
+  targetRole: UserRole;
+  targetUserId?: string;
+  senderRole: UserRole | 'system';
+  senderName: string;
+  category: NotificationCategory;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  targetModule?: string;
+  referenceId?: string;
+  isRead: boolean;
+  readAt?: string;
+  createdAt: string;
+}
+

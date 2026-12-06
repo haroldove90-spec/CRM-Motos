@@ -33,6 +33,7 @@ import {
   HeartHandshake,
   UserCircle,
   ArrowLeft,
+  Bell,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -51,6 +52,7 @@ interface SidebarProps {
   onReturnToAdmin?: () => void;
   userName?: string;
   username?: string;
+  moduleBadges?: Record<string, number | string | undefined>;
 }
 
 export const getNavItemsForRole = (role: UserRole): NavItem[] => {
@@ -68,6 +70,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'profeco', label: 'Contratos PROFECO', icon: ShieldCheck },
         { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
         { id: 'reports', label: 'Reportes & Rentabilidad', icon: BarChart3 },
+        { id: 'notifications', label: 'Notificaciones', icon: Bell },
         { id: 'settings', label: 'Ajustes & Supabase', icon: Settings },
         { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
@@ -84,6 +87,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'billing', label: 'Cotización & Cobro', icon: Receipt },
         { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
         { id: 'campaigns', label: 'Campañas WhatsApp', icon: MessageCircle },
+        { id: 'notifications', label: 'Notificaciones', icon: Bell },
         { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'mechanic':
@@ -94,6 +98,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'parts_req', label: 'Pedir Refacciones', icon: PackageCheck },
         { id: 'reentries', label: 'Garantías & Reingresos', icon: ShieldCheck },
         { id: 'quality', label: 'Pruebas & Calidad', icon: CheckCircle2 },
+        { id: 'notifications', label: 'Notificaciones', icon: Bell },
         { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'brand_control':
@@ -104,6 +109,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'bds', label: 'BDS', icon: Tag, badge: 'BDS' },
         { id: 'veloci', label: 'Veloci', icon: Tag, badge: 'VELOCI' },
         { id: 'carabela', label: 'Carabela', icon: Tag, badge: 'CARABELA' },
+        { id: 'notifications', label: 'Notificaciones', icon: Bell },
         { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'warehouse':
@@ -115,6 +121,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'division', label: 'Taller vs Mostrador', icon: Boxes },
         { id: 'audit', label: 'Conteo Físico vs Sistema', icon: CheckCircle2 },
         { id: 'low_stock', label: 'Alertas Bajo Stock', icon: AlertTriangle },
+        { id: 'notifications', label: 'Notificaciones', icon: Bell },
         { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'client':
@@ -140,6 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onReturnToAdmin,
   userName,
   username,
+  moduleBadges = {},
 }) => {
   const items = getNavItemsForRole(currentRole);
 
@@ -170,6 +178,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = activeModule === item.id;
+          const dynamicBadge = moduleBadges[item.id];
+          const resolvedBadge = dynamicBadge !== undefined ? dynamicBadge : item.badge;
+          const isNumericAlert = typeof resolvedBadge === 'number' && resolvedBadge > 0;
+
           return (
             <button
               key={item.id}
@@ -180,13 +192,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'text-[#AAA8A9] hover:bg-[#141414] hover:text-white'
               }`}
             >
-              <div className="flex items-center gap-3">
-                <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-[#AAA8A9]'}`} />
-                <span>{item.label}</span>
+              <div className="flex items-center gap-3 min-w-0">
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#AAA8A9]'}`} />
+                <span className="truncate">{item.label}</span>
               </div>
-              {item.badge !== undefined && (
-                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-[#181818] text-[#AAA8A9]">
-                  {item.badge}
+              {resolvedBadge !== undefined && resolvedBadge !== 0 && (
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-extrabold rounded-full shrink-0 ${
+                    isNumericAlert
+                      ? isActive
+                        ? 'bg-white text-[#DD040F]'
+                        : 'bg-[#DD040F] text-white'
+                      : 'bg-[#181818] text-[#AAA8A9]'
+                  }`}
+                >
+                  {typeof resolvedBadge === 'number' && resolvedBadge > 99 ? '99+' : resolvedBadge}
                 </span>
               )}
             </button>

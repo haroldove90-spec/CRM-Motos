@@ -24,6 +24,9 @@ import {
   CustomerComplaint,
   BrandControlData,
   BrandControlKey,
+  AppNotification,
+  NotificationCategory,
+  NotificationPriority,
 } from '../types/crm';
 import {
   initialCustomers,
@@ -93,7 +96,16 @@ import {
   rowToComplaint,
   brandControlRecordToRow,
   rowsToBrandControlData,
+  notificationToRow,
+  rowToNotification,
 } from '../lib/supabaseMappers';
+import { subscribeToNotificationsRealtime } from '../lib/supabaseRealtime';
+import {
+  playNotificationBeep,
+  registerAudioUnlock,
+  getNotificationSoundPreference,
+  saveNotificationSoundPreference,
+} from '../lib/notificationSound';
 import { hashRolePin, verifyRolePin } from '../lib/security';
 
 export type SupabaseSyncStatus = 'idle' | 'syncing' | 'connected' | 'needs_schema' | 'error';
@@ -158,6 +170,18 @@ export interface ClientPortalActionResult {
   order?: ServiceOrder;
   complaint?: CustomerComplaint;
   error?: string;
+}
+
+export interface SendNotificationPayload {
+  targetRole: UserRole;
+  targetUserId?: string;
+  category: NotificationCategory;
+  priority?: NotificationPriority;
+  title: string;
+  message: string;
+  targetModule?: string;
+  referenceId?: string;
+  forceLocalPopup?: boolean;
 }
 
 interface CRMContextType {
@@ -315,6 +339,21 @@ interface CRMContextType {
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   dismissToast: () => void;
 
+  // Sistema de Notificaciones en Tiempo Real entre Roles
+  notifications: AppNotification[];
+  allNotifications: AppNotification[];
+  unreadNotificationsCount: number;
+  floatingNotifications: AppNotification[];
+  notificationSoundEnabled: boolean;
+  setNotificationSoundEnabled: (enabled: boolean) => void;
+  realtimeStatus: 'connected' | 'connecting' | 'disconnected';
+  sendNotification: (payload: SendNotificationPayload) => AppNotification | null;
+  markNotificationRead: (id: string, isRead?: boolean) => void;
+  markAllNotificationsRead: () => void;
+  deleteNotification: (id: string) => void;
+  dismissFloatingNotification: (id: string) => void;
+  triggerTestNotification: (priority?: NotificationPriority) => void;
+
   // KPIs
   kpis: KPIData;
 }
@@ -340,6 +379,7 @@ const STORAGE_KEYS = {
   WARRANTIES: 'crm_motos_warranties_v1',
   COMPLAINTS: 'crm_motos_complaints_v1',
   BRAND_CONTROL: 'crm_motos_brand_control_v1',
+  NOTIFICATIONS: 'crm_motos_notifications_v1',
   SAMPLE_CLEARED: 'crm_motos_sample_cleared',
 };
 
@@ -431,6 +471,110 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     authTokenRef.current = authToken;
   }, [authToken]);
+
+  // Sistema de Notificaciones en Tiempo Real + Sonido Beep + Ventanas Flotantes
+  const [rawNotifications, setRawNotifications] = useState<AppNotification[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+      return saved ? (JSON.parse(saved) as AppNotification[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [floatingNotifications, setFloatingNotifications] = useState<AppNotification[]>([]);
+  const [notificationSoundEnabled, setNotificationSoundEnabledState] = useState<boolean>(() =>
+    getNotificationSoundPreference()
+  );
+  const [realtimeStatus, setRealtimeStatus] = useState<'connected' | 'connecting' | 'disconnected'>(
+    'disconnected'
+  );
+
+  const roleRef = useRef<UserRole | null>(role);
+  const authUserRef = useRef<StaffUser | null>(authUser);
+  const soundEnabledRef = useRef<boolean>(notificationSoundEnabled);
+  const localSentNotifIdsRef = useRef<Set<string>>(new Set());
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const hasHydratedNotifsRef = useRef<boolean>(false);
+  const floatingTimersRef = useRef<Map<string, number>>(new Map());
+  const realtimeSyncDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    roleRef.current = role;
+  }, [role]);
+  useEffect(() => {
+    authUserRef.current = authUser;
+  }, [authUser]);
+  useEffect(() => {
+    soundEnabledRef.current = notificationSoundEnabled;
+  }, [notificationSoundEnabled]);
+
+  useEffect(() => {
+    registerAudioUnlock();
+    const timersMap = floatingTimersRef.current;
+    return () => {
+      timersMap.forEach((t) => window.clearTimeout(t));
+      timersMap.clear();
+      if (realtimeSyncDebounceRef.current) {
+        window.clearTimeout(realtimeSyncDebounceRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    safeSetLocalStorage(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(rawNotifications.slice(0, 200)));
+  }, [rawNotifications]);
+
+  const setNotificationSoundEnabled = useCallback((enabled: boolean) => {
+    setNotificationSoundEnabledState(enabled);
+    soundEnabledRef.current = enabled;
+    saveNotificationSoundPreference(enabled);
+  }, []);
+
+  const isNotificationForViewer = useCallback(
+    (notif: AppNotification, activeRole: UserRole | null, user: StaffUser | null): boolean => {
+      if (!activeRole || !user || activeRole === 'client' || user.role === 'client') return false;
+      if (notif.targetRole !== activeRole) return false;
+      if (notif.targetUserId) {
+        if (user.role === 'admin') return true;
+        return notif.targetUserId === user.id;
+      }
+      return true;
+    },
+    []
+  );
+
+  const dismissFloatingNotification = useCallback((id: string) => {
+    const existingTimer = floatingTimersRef.current.get(id);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      floatingTimersRef.current.delete(id);
+    }
+    setFloatingNotifications((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const enqueueFloatingNotification = useCallback(
+    (notif: AppNotification) => {
+      setFloatingNotifications((prev) => {
+        const filtered = prev.filter((n) => n.id !== notif.id);
+        return [notif, ...filtered].slice(0, 4);
+      });
+
+      if (soundEnabledRef.current) {
+        playNotificationBeep(notif.priority);
+      }
+
+      const prevTimer = floatingTimersRef.current.get(notif.id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+
+      const durationMs = notif.priority === 'urgente' ? 14000 : notif.priority === 'alta' ? 10000 : 8000;
+      const timerId = window.setTimeout(() => {
+        setFloatingNotifications((prev) => prev.filter((n) => n.id !== notif.id));
+        floatingTimersRef.current.delete(notif.id);
+      }, durationMs);
+      floatingTimersRef.current.set(notif.id, timerId);
+    },
+    []
+  );
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
@@ -852,6 +996,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       warRes,
       cmpRes,
       bcRes,
+      notifRes,
     ] = await Promise.all([
       supabaseSelect<Record<string, any>>(cfg, 'staff', 'select=*&order=created_at.asc'),
       supabaseSelectAll<Record<string, any>>(cfg, 'customers', 'select=*&order=created_at.desc'),
@@ -869,6 +1014,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supabaseSelectAll<Record<string, any>>(cfg, 'brand_warranties', 'select=*&order=claim_date.desc'),
       supabaseSelectAll<Record<string, any>>(cfg, 'customer_complaints', 'select=*&order=date.desc'),
       supabaseSelectAll<Record<string, any>>(cfg, 'brand_control_records', 'select=*&order=created_at.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'notifications', 'select=*&order=created_at.desc&limit=200'),
     ]);
 
     const filterSample = (rows: Record<string, any>[]) =>
@@ -893,6 +1039,27 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (warRes.data) setBrandWarranties(filterSample(warRes.data).map(rowToWarranty));
     if (cmpRes.data) setComplaints(filterSample(cmpRes.data).map(rowToComplaint));
     if (bcRes.data) setBrandControlData(rowsToBrandControlData(filterSample(bcRes.data)));
+    if (notifRes.data) {
+      const mappedNotifs = filterSample(notifRes.data).map(rowToNotification);
+      if (hasHydratedNotifsRef.current) {
+        // Detectar nuevas alertas llegadas desde otro dispositivo (respaldo si el WebSocket se reconectó)
+        mappedNotifs.forEach((n) => {
+          if (
+            !seenNotifIdsRef.current.has(n.id) &&
+            !localSentNotifIdsRef.current.has(n.id) &&
+            !n.isRead &&
+            isNotificationForViewer(n, roleRef.current, authUserRef.current)
+          ) {
+            enqueueFloatingNotification(n);
+          }
+          seenNotifIdsRef.current.add(n.id);
+        });
+      } else {
+        mappedNotifs.forEach((n) => seenNotifIdsRef.current.add(n.id));
+        hasHydratedNotifsRef.current = true;
+      }
+      setRawNotifications(mappedNotifs);
+    }
 
     setSupabaseStatus('connected');
     setLastSyncError(null);
@@ -901,7 +1068,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       success: true,
       message: 'Datos sincronizados correctamente desde Supabase.',
     };
-  }, [getActiveConfig, authUser?.role]);
+  }, [getActiveConfig, authUser?.role, isNotificationForViewer, enqueueFloatingNotification]);
 
   // Hidratación automática al autenticar sesión y sincronización multi-dispositivo solo si hay sesión activa
   useEffect(() => {
@@ -931,6 +1098,229 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', handleFocus);
     };
   }, [authUser, supabaseStatus, settings.autoSyncIntervalSeconds, syncFromSupabase]);
+
+  // Canal WebSocket en Tiempo Real para Notificaciones entre Roles (excluido Portal Cliente)
+  useEffect(() => {
+    if (!authUser || authUser.role === 'client') {
+      setRealtimeStatus('disconnected');
+      return;
+    }
+    const cfg = getActiveConfig();
+    if (!cfg) {
+      setRealtimeStatus('disconnected');
+      return;
+    }
+
+    setRealtimeStatus('connecting');
+    const unsubscribe = subscribeToNotificationsRealtime(cfg, {
+      onInsert: (incoming) => {
+        const isLocal = localSentNotifIdsRef.current.has(incoming.id);
+        const alreadySeen = seenNotifIdsRef.current.has(incoming.id);
+        seenNotifIdsRef.current.add(incoming.id);
+
+        setRawNotifications((prev) => {
+          if (prev.some((n) => n.id === incoming.id)) return prev;
+          return [incoming, ...prev].slice(0, 200);
+        });
+
+        if (
+          !isLocal &&
+          !alreadySeen &&
+          !incoming.isRead &&
+          isNotificationForViewer(incoming, roleRef.current, authUserRef.current)
+        ) {
+          enqueueFloatingNotification(incoming);
+
+          // Refrescar tablas operativas en segundo plano para mostrar la orden/pieza nueva de inmediato
+          if (realtimeSyncDebounceRef.current) {
+            window.clearTimeout(realtimeSyncDebounceRef.current);
+          }
+          realtimeSyncDebounceRef.current = window.setTimeout(() => {
+            void syncFromSupabase({ silent: true });
+          }, 900);
+        }
+      },
+      onUpdate: (updated) => {
+        setRawNotifications((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        if (updated.isRead) {
+          dismissFloatingNotification(updated.id);
+        }
+      },
+      onDelete: (deletedId) => {
+        setRawNotifications((prev) => prev.filter((n) => n.id !== deletedId));
+        dismissFloatingNotification(deletedId);
+      },
+      onStatusChange: (status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('connected');
+        } else {
+          setRealtimeStatus('disconnected');
+        }
+      },
+    });
+
+    return () => {
+      unsubscribe();
+      setRealtimeStatus('disconnected');
+    };
+  }, [
+    authUser,
+    hasSupabaseConfig,
+    getActiveConfig,
+    isNotificationForViewer,
+    enqueueFloatingNotification,
+    dismissFloatingNotification,
+    syncFromSupabase,
+  ]);
+
+  // ============================================================================
+  // MÉTODOS DEL SISTEMA DE NOTIFICACIONES ENTRE ROLES
+  // ============================================================================
+  const sendNotification = useCallback(
+    (payload: SendNotificationPayload): AppNotification | null => {
+      // Nunca enviar notificaciones internas del taller hacia el Portal Cliente
+      if (payload.targetRole === 'client') return null;
+
+      const senderRole: UserRole | 'system' = roleRef.current || authUserRef.current?.role || 'system';
+      const senderName = authUserRef.current?.fullName || 'Sistema QROMOTOS';
+
+      const notif: AppNotification = {
+        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        targetRole: payload.targetRole,
+        targetUserId: payload.targetUserId,
+        senderRole,
+        senderName,
+        category: payload.category,
+        priority: payload.priority || 'normal',
+        title: payload.title.trim(),
+        message: payload.message.trim(),
+        targetModule: payload.targetModule,
+        referenceId: payload.referenceId,
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      };
+
+      localSentNotifIdsRef.current.add(notif.id);
+      seenNotifIdsRef.current.add(notif.id);
+      setRawNotifications((prev) => [notif, ...prev].slice(0, 200));
+
+      const cfg = getActiveConfig();
+      if (cfg) {
+        void supabaseUpsert(cfg, 'notifications', notificationToRow(notif, false), 'id').then((res) => {
+          if (!res.ok) {
+            console.warn('No se pudo persistir notificación en Supabase (¿falta ejecutar SQL actualizado?):', res.error);
+          }
+        });
+      }
+
+      if (payload.forceLocalPopup && isNotificationForViewer(notif, roleRef.current, authUserRef.current)) {
+        enqueueFloatingNotification(notif);
+      }
+
+      return notif;
+    },
+    [getActiveConfig, isNotificationForViewer, enqueueFloatingNotification]
+  );
+
+  const markNotificationRead = useCallback(
+    (id: string, isRead = true) => {
+      const readAt = isRead ? new Date().toISOString() : undefined;
+      setRawNotifications((prev) =>
+        prev.map((n) => {
+          if (n.id !== id) return n;
+          const updated: AppNotification = { ...n, isRead, readAt };
+          const cfg = getActiveConfig();
+          if (cfg) {
+            void supabaseUpsert(cfg, 'notifications', notificationToRow(updated, false), 'id');
+          }
+          return updated;
+        })
+      );
+      if (isRead) {
+        dismissFloatingNotification(id);
+      }
+    },
+    [getActiveConfig, dismissFloatingNotification]
+  );
+
+  const markAllNotificationsRead = useCallback(() => {
+    const activeRole = roleRef.current;
+    const user = authUserRef.current;
+    const nowIso = new Date().toISOString();
+    const toUpdate: AppNotification[] = [];
+
+    setRawNotifications((prev) =>
+      prev.map((n) => {
+        if (!n.isRead && isNotificationForViewer(n, activeRole, user)) {
+          const updated: AppNotification = { ...n, isRead: true, readAt: nowIso };
+          toUpdate.push(updated);
+          return updated;
+        }
+        return n;
+      })
+    );
+
+    setFloatingNotifications([]);
+    floatingTimersRef.current.forEach((t) => window.clearTimeout(t));
+    floatingTimersRef.current.clear();
+
+    const cfg = getActiveConfig();
+    if (cfg && toUpdate.length > 0) {
+      void supabaseUpsert(
+        cfg,
+        'notifications',
+        toUpdate.map((u) => notificationToRow(u, false)),
+        'id'
+      );
+    }
+  }, [getActiveConfig, isNotificationForViewer]);
+
+  const deleteNotification = useCallback(
+    (id: string) => {
+      setRawNotifications((prev) => prev.filter((n) => n.id !== id));
+      dismissFloatingNotification(id);
+      const cfg = getActiveConfig();
+      if (cfg) {
+        void supabaseDeleteById(cfg, 'notifications', id);
+      }
+    },
+    [getActiveConfig, dismissFloatingNotification]
+  );
+
+  const triggerTestNotification = useCallback(
+    (priority: NotificationPriority = 'alta') => {
+      const current = roleRef.current || 'admin';
+      const previewNotif: AppNotification = {
+        id: `preview-${Date.now()}`,
+        targetRole: current === 'client' ? 'admin' : current,
+        senderRole: 'system',
+        senderName: 'Prueba de Alerta QROMOTOS',
+        category: 'sistema',
+        priority,
+        title:
+          priority === 'urgente'
+            ? 'Alerta Urgente de Prueba (Triple Beep)'
+            : priority === 'alta'
+            ? 'Aviso Prioritario de Prueba (Doble Beep)'
+            : 'Notificación de Prueba (Tono Normal)',
+        message:
+          'Las ventanas flotantes y el sonido de notificaciones entre roles están funcionando correctamente en este dispositivo.',
+        targetModule: 'notifications',
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      };
+      enqueueFloatingNotification(previewNotif);
+    },
+    [enqueueFloatingNotification]
+  );
+
+  const visibleNotifications = React.useMemo(() => {
+    return rawNotifications.filter((n) => isNotificationForViewer(n, role, authUser));
+  }, [rawNotifications, role, authUser, isNotificationForViewer]);
+
+  const unreadNotificationsCount = React.useMemo(() => {
+    return visibleNotifications.filter((n) => !n.isRead).length;
+  }, [visibleNotifications]);
 
   // ============================================================================
   // AUTENTICACIÓN PRIVADA, SESIÓN Y PERFIL (SUPABASE RPC + PGCRYPTO)
@@ -1100,6 +1490,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAuthUser(null);
     setRoleState(null);
     setUnlockedRoles({});
+    setFloatingNotifications([]);
+    hasHydratedNotifsRef.current = false;
+    seenNotifIdsRef.current.clear();
     localStorage.removeItem(STORAGE_KEYS.ROLE);
   }, [getActiveConfig]);
 
@@ -1898,10 +2291,64 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     }
 
+    // Notificaciones automáticas entre roles al crear Orden de Servicio
+    const motoLabel = `${newOrder.motorcycleInfo.brand} ${newOrder.motorcycleInfo.model}`.trim() || 'Motocicleta';
+    if (newOrder.assignedMechanicId) {
+      sendNotification({
+        targetRole: 'mechanic',
+        targetUserId: newOrder.assignedMechanicId,
+        category: 'orden_asignada',
+        priority: newOrder.isWarrantyReentry || newOrder.priority === 'urgente' ? 'urgente' : 'alta',
+        title: newOrder.isWarrantyReentry
+          ? `Reingreso por Garantía asignado: ${newOrder.id}`
+          : `Nueva Orden Asignada: ${newOrder.id}`,
+        message: `${motoLabel} (${newOrder.motorcycleInfo.plate || 'S/P'}) — Cliente: ${newOrder.customerName}. Motivo: ${newOrder.reasonForVisit}`,
+        targetModule: newOrder.isWarrantyReentry ? 'reentries' : 'my_jobs',
+        referenceId: newOrder.id,
+      });
+    }
+
+    if (newOrder.isWarrantyReentry) {
+      sendNotification({
+        targetRole: 'admin',
+        category: 'orden_asignada',
+        priority: 'urgente',
+        title: `Alerta de Reingreso / Garantía: ${newOrder.id}`,
+        message: `La unidad ${motoLabel} de ${newOrder.customerName} ingresó como garantía/reingreso. Revisión prioritaria requerida.`,
+        targetModule: 'kanban',
+        referenceId: newOrder.id,
+      });
+    }
+
+    if (newOrder.serviceType === 'garantia_marca' || newOrder.serviceType === 'armado_activacion') {
+      const labelTipo = newOrder.serviceType === 'garantia_marca' ? 'Garantía de Marca' : 'Armado / Activación';
+      sendNotification({
+        targetRole: 'brand_control',
+        category: 'garantia_marca',
+        priority: 'alta',
+        title: `Nuevo registro de ${labelTipo} (${newOrder.id})`,
+        message: `${motoLabel} (VIN: ${newOrder.motorcycleInfo.vin || 'N/D'}) vinculada automáticamente desde Recepción.`,
+        targetModule: matchedOfficialBrand || 'vento',
+        referenceId: newOrder.id,
+      });
+      if (newOrder.serviceType === 'garantia_marca') {
+        sendNotification({
+          targetRole: 'admin',
+          category: 'garantia_marca',
+          priority: 'alta',
+          title: `Nueva Garantía de Marca: ${newOrder.id}`,
+          message: `Se abrió reclamo automático para ${motoLabel} (${newOrder.customerName}).`,
+          targetModule: 'warranties',
+          referenceId: newOrder.id,
+        });
+      }
+    }
+
     return newOrder;
   };
 
   const updateServiceOrder = (orderId: string, updates: Partial<ServiceOrder>) => {
+    const existing = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -1910,6 +2357,25 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    // Notificar al mecánico cuando se le asigna o reasigna una orden existente
+    if (
+      existing &&
+      updates.assignedMechanicId &&
+      updates.assignedMechanicId !== existing.assignedMechanicId
+    ) {
+      const motoLabel = `${existing.motorcycleInfo.brand} ${existing.motorcycleInfo.model}`.trim();
+      sendNotification({
+        targetRole: 'mechanic',
+        targetUserId: updates.assignedMechanicId,
+        category: 'orden_asignada',
+        priority: existing.priority === 'urgente' || existing.isWarrantyReentry ? 'urgente' : 'alta',
+        title: `Orden ${existing.id} asignada a tu estación`,
+        message: `${motoLabel} de ${existing.customerName}. Motivo: ${existing.reasonForVisit}`,
+        targetModule: 'my_jobs',
+        referenceId: existing.id,
+      });
+    }
   };
 
   const deleteServiceOrder = (orderId: string) => {
@@ -1949,6 +2415,42 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (transitionedToDelivered && existing?.assignedMechanicId) {
       incrementMechanicJobs(existing.assignedMechanicId);
     }
+
+    // Notificaciones entre roles al cambiar estatus clave de la OS
+    if (existing && existing.status !== status) {
+      const motoLabel = `${existing.motorcycleInfo.brand} ${existing.motorcycleInfo.model}`.trim();
+      if (status === 'listo_entrega') {
+        sendNotification({
+          targetRole: 'reception',
+          category: 'listo_entrega',
+          priority: 'alta',
+          title: `Moto Lista para Entrega: ${existing.id}`,
+          message: `${motoLabel} de ${existing.customerName} terminó servicio y control de calidad. Avisar al cliente para entrega y cobro.`,
+          targetModule: 'alerts',
+          referenceId: existing.id,
+        });
+      } else if (status === 'pruebas_calidad') {
+        sendNotification({
+          targetRole: 'reception',
+          category: 'listo_entrega',
+          priority: 'normal',
+          title: `Unidad en Pruebas de Calidad: ${existing.id}`,
+          message: `${motoLabel} (${existing.customerName}) pasó a fase final de pruebas antes de entrega.`,
+          targetModule: 'kanban',
+          referenceId: existing.id,
+        });
+      } else if (status === 'esperando_aprobacion') {
+        sendNotification({
+          targetRole: 'reception',
+          category: 'aprobacion_cliente',
+          priority: 'alta',
+          title: `Cotización pendiente de autorización: ${existing.id}`,
+          message: `Contactar a ${existing.customerName} para autorizar presupuesto de ${motoLabel}.`,
+          targetModule: 'billing',
+          referenceId: existing.id,
+        });
+      }
+    }
   };
 
   const recalculateOrderTotals = (items: ServiceItem[], _deposit: number, taxRate: number) => {
@@ -1959,6 +2461,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addItemToOrder = (orderId: string, itemData: Omit<ServiceItem, 'id'>) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -1981,6 +2484,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    // Si se solicita un repuesto sin surtir, alertar en tiempo real a Almacén
+    if (existingOrder && itemData.type === 'repuesto' && !itemData.isDispensed) {
+      sendNotification({
+        targetRole: 'warehouse',
+        category: 'solicitud_refaccion',
+        priority: existingOrder.priority === 'urgente' ? 'urgente' : 'alta',
+        title: `Solicitud de Refacción para ${existingOrder.id}`,
+        message: `Se requieren ${itemData.quantity}x "${itemData.description}"${itemData.partNumber ? ` (${itemData.partNumber})` : ''} para ${existingOrder.motorcycleInfo.brand} ${existingOrder.motorcycleInfo.model}.`,
+        targetModule: 'requests',
+        referenceId: existingOrder.id,
+      });
+    }
   };
 
   const removeOrderItem = (orderId: string, itemId: string) => {
@@ -2004,6 +2520,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleItemApproval = (orderId: string, itemId: string, approved: boolean) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    const targetItem = existingOrder?.items.find((i) => i.id === itemId);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -2021,6 +2539,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    if (existingOrder && targetItem) {
+      const actionLabel = approved ? 'autorizado' : 'desmarcado';
+      sendNotification({
+        targetRole: 'reception',
+        category: 'aprobacion_cliente',
+        priority: approved ? 'alta' : 'normal',
+        title: `Concepto ${actionLabel} en ${existingOrder.id}`,
+        message: `"${targetItem.description}" ($${targetItem.totalPrice.toLocaleString()}) fue ${actionLabel} para ${existingOrder.customerName}.`,
+        targetModule: 'kanban',
+        referenceId: existingOrder.id,
+      });
+      if (existingOrder.assignedMechanicId) {
+        sendNotification({
+          targetRole: 'mechanic',
+          targetUserId: existingOrder.assignedMechanicId,
+          category: 'aprobacion_cliente',
+          priority: approved ? 'alta' : 'normal',
+          title: `Concepto ${actionLabel}: ${existingOrder.id}`,
+          message: `"${targetItem.description}" fue ${actionLabel}. Puedes continuar con la orden.`,
+          targetModule: 'my_jobs',
+          referenceId: existingOrder.id,
+        });
+      }
+    }
   };
 
   const dispenseInventoryItem = (orderId: string, itemId: string) => {
@@ -2098,6 +2641,41 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    // Notificar al mecánico que Almacén ya surtió la pieza
+    sendNotification({
+      targetRole: 'mechanic',
+      targetUserId: targetOrder.assignedMechanicId,
+      category: 'refaccion_surtida',
+      priority: 'normal',
+      title: `Refacción Surtida para ${targetOrder.id}`,
+      message: `Almacén entregó ${targetItem.quantity}x "${targetItem.description}". Ya puedes recogerla e instalarla.`,
+      targetModule: 'my_jobs',
+      referenceId: targetOrder.id,
+    });
+
+    // Si el stock cayó al mínimo o cero, alertar a Admin y Almacén
+    if (newStock <= (invItem.minStock || 0)) {
+      const stockPriority: NotificationPriority = newStock === 0 ? 'urgente' : 'alta';
+      sendNotification({
+        targetRole: 'admin',
+        category: 'stock_bajo',
+        priority: stockPriority,
+        title: newStock === 0 ? `Stock Agotado: ${invItem.name}` : `Stock Bajo: ${invItem.name}`,
+        message: `Clave ${invItem.partNumber}: quedan ${newStock} pzas (mínimo: ${invItem.minStock}). Reabastecer con proveedor.`,
+        targetModule: 'inventory',
+        referenceId: invItem.id,
+      });
+      sendNotification({
+        targetRole: 'warehouse',
+        category: 'stock_bajo',
+        priority: stockPriority,
+        title: newStock === 0 ? `¡Agotado en Almacén!: ${invItem.name}` : `Alerta Bajo Stock: ${invItem.name}`,
+        message: `Clave ${invItem.partNumber} bajó a ${newStock} pzas tras surtir ${targetOrder.id}.`,
+        targetModule: 'low_stock',
+        referenceId: invItem.id,
+      });
+    }
 
     return { success: true };
   };
@@ -2637,6 +3215,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     orderId: string,
     finding: { description: string; estimatedCost: number; reportedBy: string }
   ) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
     const newFinding = {
       id: `fnd-${Date.now()}`,
       description: finding.description,
@@ -2657,9 +3236,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    // Alertar a Recepción para cotizar y pedir autorización al cliente
+    if (existingOrder) {
+      sendNotification({
+        targetRole: 'reception',
+        category: 'hallazgo_adicional',
+        priority: 'alta',
+        title: `Imprevisto reportado en ${existingOrder.id}`,
+        message: `${finding.reportedBy} detectó: "${finding.description}" (Est. $${finding.estimatedCost.toLocaleString()}). Solicitar aprobación a ${existingOrder.customerName}.`,
+        targetModule: 'alerts',
+        referenceId: existingOrder.id,
+      });
+    }
   };
 
   const approveFinding = (orderId: string, findingId: string, approved: boolean) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    const targetFinding = existingOrder?.additionalFindings?.find((f) => f.id === findingId);
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -2705,6 +3299,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    if (existingOrder && targetFinding) {
+      const label = approved ? 'APROBADO' : 'RECHAZADO';
+      if (existingOrder.assignedMechanicId) {
+        sendNotification({
+          targetRole: 'mechanic',
+          targetUserId: existingOrder.assignedMechanicId,
+          category: 'aprobacion_cliente',
+          priority: approved ? 'alta' : 'normal',
+          title: `Hallazgo ${label} en ${existingOrder.id}`,
+          message: `"${targetFinding.description}" fue ${label.toLowerCase()} para ${existingOrder.customerName}.`,
+          targetModule: 'findings',
+          referenceId: existingOrder.id,
+        });
+      }
+      sendNotification({
+        targetRole: 'reception',
+        category: 'aprobacion_cliente',
+        priority: 'normal',
+        title: `Hallazgo ${label} en ${existingOrder.id}`,
+        message: `El trabajo adicional "${targetFinding.description}" quedó ${label.toLowerCase()}.`,
+        targetModule: 'kanban',
+        referenceId: existingOrder.id,
+      });
+    }
   };
 
   // ============================================================================
@@ -2977,6 +3596,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (item.inventoryItemId) {
         adjustInventoryStock(item.inventoryItemId, -item.quantity);
         const invItem = inventory.find((i) => i.id === item.inventoryItemId);
+        const nextStock = invItem ? Math.max(0, invItem.stock - item.quantity) : 0;
         recordInventoryMovement({
           itemId: item.inventoryItemId,
           partNumber: item.partNumber,
@@ -2984,10 +3604,32 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           type: 'salida_mostrador',
           quantity: item.quantity,
           previousStock: invItem ? invItem.stock : 0,
-          newStock: invItem ? Math.max(0, invItem.stock - item.quantity) : 0,
+          newStock: nextStock,
           reference: folio,
           user: saleData.attendedBy,
         });
+
+        if (invItem && nextStock <= (invItem.minStock || 0)) {
+          const stockPriority: NotificationPriority = nextStock === 0 ? 'urgente' : 'alta';
+          sendNotification({
+            targetRole: 'warehouse',
+            category: 'stock_bajo',
+            priority: stockPriority,
+            title: nextStock === 0 ? `Stock Agotado (Mostrador): ${invItem.name}` : `Stock Bajo (Mostrador): ${invItem.name}`,
+            message: `Tras la venta ${folio}, la clave ${invItem.partNumber} quedó en ${nextStock} pzas (mínimo: ${invItem.minStock}).`,
+            targetModule: 'low_stock',
+            referenceId: invItem.id,
+          });
+          sendNotification({
+            targetRole: 'admin',
+            category: 'stock_bajo',
+            priority: stockPriority,
+            title: nextStock === 0 ? `Artículo Agotado: ${invItem.name}` : `Bajo Stock: ${invItem.name}`,
+            message: `Venta mostrador ${folio} dejó ${invItem.partNumber} en ${nextStock} pzas.`,
+            targetModule: 'inventory',
+            referenceId: invItem.id,
+          });
+        }
       }
     });
 
@@ -3056,6 +3698,27 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setComplaints((prev) => [newCmp, ...prev]);
     syncUpsertBg('customer_complaints', complaintToRow(newCmp, false), 'id');
+
+    // Alerta URGENTE a Administración y Recepción por nueva queja
+    sendNotification({
+      targetRole: 'admin',
+      category: 'queja_cliente',
+      priority: 'urgente',
+      title: `Nueva Queja de Cliente: ${newCmp.customerName}`,
+      message: `${newCmp.orderId ? `Orden ${newCmp.orderId} — ` : ''}${newCmp.description}`,
+      targetModule: 'complaints',
+      referenceId: newCmp.id,
+    });
+    sendNotification({
+      targetRole: 'reception',
+      category: 'queja_cliente',
+      priority: 'urgente',
+      title: `Seguimiento de Queja: ${newCmp.customerName}`,
+      message: `Se registró una queja (${newCmp.type}). Dar atención prioritaria al cliente.`,
+      targetModule: 'complaints',
+      referenceId: newCmp.id,
+    });
+
     return newCmp;
   };
 
@@ -3133,6 +3796,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBrandWarranties([]);
     setComplaints([]);
     setBrandControlData({ ...EMPTY_BRAND_CONTROL });
+    setRawNotifications([]);
+    setFloatingNotifications([]);
     setStaff(nextStaff);
 
     const cfg = getActiveConfig();
@@ -3361,6 +4026,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toast,
         showToast,
         dismissToast,
+        notifications: visibleNotifications,
+        allNotifications: rawNotifications,
+        unreadNotificationsCount,
+        floatingNotifications,
+        notificationSoundEnabled,
+        setNotificationSoundEnabled,
+        realtimeStatus,
+        sendNotification,
+        markNotificationRead,
+        markAllNotificationsRead,
+        deleteNotification,
+        dismissFloatingNotification,
+        triggerTestNotification,
         kpis,
       }}
     >

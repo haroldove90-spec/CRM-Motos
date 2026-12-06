@@ -17,6 +17,7 @@ import {
   CustomerComplaint,
   BrandControlData,
   BrandControlKey,
+  AppNotification,
 } from '../types/crm';
 
 // ============================================================================
@@ -811,3 +812,43 @@ export function rowsToBrandControlData(rows: Record<string, any>[]): BrandContro
 
   return result;
 }
+
+export function notificationToRow(n: AppNotification, isSample = false): Record<string, unknown> {
+  return {
+    id: n.id,
+    target_role: n.targetRole,
+    target_user_id: n.targetUserId || null,
+    sender_role: n.senderRole || 'system',
+    sender_name: n.senderName || 'Sistema QROMOTOS',
+    category: n.category || 'sistema',
+    priority: n.priority || 'normal',
+    title: n.title,
+    message: n.message,
+    target_module: n.targetModule || null,
+    reference_id: n.referenceId || null,
+    is_read: !!n.isRead,
+    read_at: n.readAt || null,
+    is_sample: isSample,
+    created_at: n.createdAt || new Date().toISOString(),
+  };
+}
+
+export function rowToNotification(r: Record<string, any>): AppNotification {
+  return {
+    id: String(r.id),
+    targetRole: (r.target_role || 'admin') as AppNotification['targetRole'],
+    targetUserId: r.target_user_id || undefined,
+    senderRole: (r.sender_role || 'system') as AppNotification['senderRole'],
+    senderName: r.sender_name || 'Sistema QROMOTOS',
+    category: (r.category || 'sistema') as AppNotification['category'],
+    priority: (r.priority || 'normal') as AppNotification['priority'],
+    title: r.title || 'Notificación',
+    message: r.message || '',
+    targetModule: r.target_module || undefined,
+    referenceId: r.reference_id || undefined,
+    isRead: !!r.is_read,
+    readAt: r.read_at || undefined,
+    createdAt: r.created_at || new Date().toISOString(),
+  };
+}
+

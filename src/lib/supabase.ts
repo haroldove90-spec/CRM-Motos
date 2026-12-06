@@ -419,5 +419,6 @@ export const SUPABASE_DATA_TABLES = [
   'brand_warranties',
   'customer_complaints',
   'brand_control_records',
+  'notifications',
   'staff',
 ] as const;

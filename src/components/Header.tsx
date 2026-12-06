@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { UserRole } from '../types/crm';
+import { AppNotification, UserRole } from '../types/crm';
 import { CRMLogo } from './CRMLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
@@ -17,12 +17,20 @@ import {
   X,
   Check,
   UserCircle,
+  Bell,
+  Volume2,
+  VolumeX,
+  CheckCheck,
+  ArrowUpRight,
 } from 'lucide-react';
 import { useCRM } from '../context/CRMContext';
+import { ROLE_LABELS } from '../lib/security';
 
 interface HeaderProps {
   currentRole: UserRole;
   onOpenProfile?: () => void;
+  onOpenNotifications?: () => void;
+  onNavigateNotification?: (notification: AppNotification) => void;
 }
 
 const ALL_ROLES: { id: UserRole; label: string; desc: string; icon: React.ElementType }[] = [
@@ -34,7 +42,12 @@ const ALL_ROLES: { id: UserRole; label: string; desc: string; icon: React.Elemen
   { id: 'client', label: 'Portal Cliente', desc: 'Consulta privada por placa/folio', icon: User },
 ];
 
-export const Header: React.FC<HeaderProps> = ({ currentRole, onOpenProfile }) => {
+export const Header: React.FC<HeaderProps> = ({
+  currentRole,
+  onOpenProfile,
+  onOpenNotifications,
+  onNavigateNotification,
+}) => {
   const {
     authUser,
     isAdminUser,
@@ -47,22 +60,36 @@ export const Header: React.FC<HeaderProps> = ({ currentRole, onOpenProfile }) =>
     supabaseStatus,
     lastSyncedAt,
     showToast,
+    notifications,
+    unreadNotificationsCount,
+    notificationSoundEnabled,
+    setNotificationSoundEnabled,
+    markNotificationRead,
+    markAllNotificationsRead,
+    triggerTestNotification,
   } = useCRM();
 
   const [confirmModal, setConfirmModal] = useState<'clear' | 'restore' | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const roleMenuRef = useRef<HTMLDivElement>(null);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (roleMenuRef.current && !roleMenuRef.current.contains(e.target as Node)) {
         setRoleMenuOpen(false);
       }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(e.target as Node)) {
+        setNotifMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const hasUrgentUnread = notifications.some((n) => !n.isRead && n.priority === 'urgente');
 
   const activeMeta = ALL_ROLES.find((r) => r.id === currentRole) || ALL_ROLES[0];
   const RoleIcon = activeMeta.icon;
@@ -144,6 +171,157 @@ export const Header: React.FC<HeaderProps> = ({ currentRole, onOpenProfile }) =>
                     : 'Sincronizar'}
                 </span>
               </button>
+            )}
+
+            {/* Real-Time Inter-Role Notification Bell (Staff only — never Client Portal) */}
+            {currentRole !== 'client' && (
+              <div className="relative" ref={notifMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setNotifMenuOpen((prev) => !prev)}
+                  title={
+                    unreadNotificationsCount > 0
+                      ? `${unreadNotificationsCount} notificación(es) sin leer`
+                      : 'Centro de Notificaciones'
+                  }
+                  className={`relative inline-flex items-center justify-center w-9 h-8 sm:w-9 sm:h-8 rounded-xl border transition cursor-pointer ${
+                    unreadNotificationsCount > 0
+                      ? 'bg-[#1a0506] border-[#DD040F]/60 text-white hover:bg-[#2a080a]'
+                      : 'bg-[#141414] border-[#AAA8A9]/30 text-[#AAA8A9] hover:text-white hover:bg-[#202020]'
+                  }`}
+                >
+                  <Bell className={`w-4 h-4 ${hasUrgentUnread ? 'text-[#DD040F] animate-bounce' : ''}`} />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DD040F] text-white text-[10px] font-black flex items-center justify-center shadow-md shadow-[#DD040F]/40">
+                      {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#0d0d0d] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden z-50">
+                    {/* Popover Header */}
+                    <div className="px-3.5 py-2.5 border-b border-neutral-800 bg-[#141414] flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-extrabold text-white block">
+                          Notificaciones ({unreadNotificationsCount} sin leer)
+                        </span>
+                        <span className="text-[10px] text-[#AAA8A9]">
+                          Alertas en tiempo real entre roles
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setNotificationSoundEnabled(!notificationSoundEnabled)}
+                          title={notificationSoundEnabled ? 'Silenciar beep' : 'Activar beep'}
+                          className="p-1.5 rounded-lg bg-[#202020] hover:bg-[#2a2a2a] text-neutral-300 transition cursor-pointer"
+                        >
+                          {notificationSoundEnabled ? (
+                            <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <VolumeX className="w-3.5 h-3.5 text-neutral-500" />
+                          )}
+                        </button>
+                        {unreadNotificationsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={markAllNotificationsRead}
+                            title="Marcar todas como leídas"
+                            className="p-1.5 rounded-lg bg-[#202020] hover:bg-[#2a2a2a] text-neutral-300 hover:text-white transition cursor-pointer"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Recent Notifications List */}
+                    <div className="max-h-80 overflow-y-auto divide-y divide-neutral-800/80">
+                      {notifications.length === 0 ? (
+                        <div className="p-6 text-center">
+                          <Bell className="w-6 h-6 text-neutral-600 mx-auto mb-2" />
+                          <p className="text-xs font-semibold text-neutral-300">
+                            Sin alertas pendientes
+                          </p>
+                          <p className="text-[11px] text-neutral-500 mt-0.5">
+                            Las alertas de otros roles aparecerán aquí al instante.
+                          </p>
+                        </div>
+                      ) : (
+                        notifications.slice(0, 6).map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              markNotificationRead(n.id, true);
+                              setNotifMenuOpen(false);
+                              if (onNavigateNotification) {
+                                onNavigateNotification(n);
+                              } else if (onOpenNotifications) {
+                                onOpenNotifications();
+                              }
+                            }}
+                            className={`w-full text-left px-3.5 py-2.5 transition flex items-start gap-2.5 cursor-pointer ${
+                              !n.isRead ? 'bg-[#1a0a0b] hover:bg-[#240e10]' : 'hover:bg-[#161616]'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                                !n.isRead
+                                  ? n.priority === 'urgente'
+                                    ? 'bg-[#DD040F]'
+                                    : n.priority === 'alta'
+                                    ? 'bg-amber-400'
+                                    : 'bg-blue-400'
+                                  : 'bg-neutral-700'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-white truncate">
+                                  {n.title}
+                                </span>
+                                <ArrowUpRight className="w-3 h-3 text-neutral-500 shrink-0" />
+                              </div>
+                              <p className="text-[11px] text-neutral-400 line-clamp-2 mt-0.5 leading-snug">
+                                {n.message}
+                              </p>
+                              <span className="text-[10px] text-neutral-500 mt-1 block">
+                                {n.senderName} ({n.senderRole === 'system' ? 'Sistema' : ROLE_LABELS[n.senderRole]})
+                              </span>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Popover Footer */}
+                    <div className="px-3 py-2 border-t border-neutral-800 bg-[#141414] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerTestNotification('alta');
+                          setNotifMenuOpen(false);
+                        }}
+                        className="text-[11px] font-semibold text-[#AAA8A9] hover:text-white transition cursor-pointer"
+                      >
+                        Probar beep
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifMenuOpen(false);
+                          onOpenNotifications?.();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-[11px] font-bold transition cursor-pointer"
+                      >
+                        Ver Módulo Completo
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Admin Multi-Role Switcher OR Read-Only Role Badge for Non-Admin Users */}
