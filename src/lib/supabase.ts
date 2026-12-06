@@ -41,12 +41,20 @@ export function isValidSupabaseUrl(rawUrl: string): boolean {
  * Obtiene la configuración activa desde variables de entorno Vite o ajustes guardados.
  */
 export function getEnvSupabaseConfig(): SupabaseConfig {
+  const env = import.meta.env as Record<string, string | undefined>;
   const envUrl =
-    (import.meta.env.VITE_SUPABASE_URL as string) || 'https://pjhprgzbehjfxlkrujxm.supabase.co';
-  const envKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string) || '';
-  const envProjectId = (import.meta.env.VITE_SUPABASE_PROJECT_ID as string) || 'pjhprgzbehjfxlkrujxm';
+    env.VITE_SUPABASE_URL ||
+    env.NEXT_PUBLIC_SUPABASE_URL ||
+    'https://pjhprgzbehjfxlkrujxm.supabase.co';
+  const envKey =
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    '';
+  const envProjectId = env.VITE_SUPABASE_PROJECT_ID || 'pjhprgzbehjfxlkrujxm';
   const envProjectName =
-    (import.meta.env.VITE_SUPABASE_PROJECT_NAME as string) || "motoflow@appdesignsoftware.com's Project";
+    env.VITE_SUPABASE_PROJECT_NAME || "motoflow@appdesignsoftware.com's Project";
 
   return {
     projectName: envProjectName,
