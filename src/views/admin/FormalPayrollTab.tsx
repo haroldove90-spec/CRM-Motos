@@ -20,10 +20,11 @@ import autoTable from 'jspdf-autotable';
 export const FormalPayrollTab: React.FC = () => {
   const {
     staff,
+    orders,
     payrollRecords,
     addPayrollRecord,
-    updatePayrollRecord,
     settings,
+    showToast,
   } = useCRM();
 
   const [selectedStaffId, setSelectedStaffId] = useState<string>(staff[0]?.id || '');
@@ -37,37 +38,60 @@ export const FormalPayrollTab: React.FC = () => {
   const [deductions, setDeductions] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'efectivo' | 'transferencia'>('transferencia');
 
-  // Pre-fill salary when choosing staff in modal
+  const computeStaffCommissions = (member: StaffUser) => {
+    if (!member.commissionPercentage) return 0;
+    let laborEarned = 0;
+    orders.forEach((o) => {
+      if (o.assignedMechanicId === member.id && o.status === 'entregado') {
+        (o.items || []).forEach((it) => {
+          if (it.type === 'mano_de_obra' && it.approvedByClient) {
+            laborEarned += it.totalPrice;
+          }
+        });
+      }
+    });
+    return Math.round(((laborEarned * member.commissionPercentage) / 100) * 100) / 100;
+  };
+
+  // Pre-fill salary and auto-calculated commissions when choosing staff in modal
   const handleSelectStaffForPayroll = (stId: string) => {
     setSelectedStaffId(stId);
     const member = staff.find((s) => s.id === stId);
     if (member) {
       setBaseSalary(member.baseSalary || 3500);
+      setCommissions(computeStaffCommissions(member));
     }
   };
 
   const handleCreatePayrollRecord = (e: React.FormEvent) => {
     e.preventDefault();
     const member = staff.find((s) => s.id === selectedStaffId);
-    if (!member) return;
+    if (!member) {
+      showToast('Selecciona un colaborador válido.', 'error');
+      return;
+    }
 
-    const net = baseSalary + commissions + bonus - deductions;
+    const net = (baseSalary || 0) + (commissions || 0) + (bonus || 0) - (deductions || 0);
 
     addPayrollRecord({
       staffId: member.id,
       staffName: member.fullName,
       role: member.specialty || member.role,
       period,
-      baseSalary: Number(baseSalary),
-      commissionsEarned: Number(commissions),
-      bonus: Number(bonus),
-      deductions: Number(deductions),
+      baseSalary: Number(baseSalary || 0),
+      commissionsEarned: Number(commissions || 0),
+      bonus: Number(bonus || 0),
+      deductions: Number(deductions || 0),
       netPay: Math.max(0, net),
       status: 'pagado',
       paidAt: new Date().toISOString().split('T')[0],
       paymentMethod,
     });
 
+    showToast(
+      `Nómina de ${member.fullName} emitida ($${Math.max(0, net).toLocaleString('es-MX')}) y registrada en Finanzas.`,
+      'success'
+    );
     setCommissions(0);
     setBonus(0);
     setDeductions(0);
@@ -409,11 +433,16 @@ export const FormalPayrollTab: React.FC = () => {
               </div>
 
               {/* Total preview */}
-              <div className="bg-neutral-50 p-3 rounded-xl flex items-center justify-between border border-neutral-200">
-                <span className="font-bold text-neutral-700">Neto a Pagar:</span>
-                <span className="font-mono text-base font-black text-emerald-700">
-                  ${Math.max(0, (baseSalary || 0) + (commissions || 0) + (bonus || 0) - (deductions || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2 })}
-                </span>
+              <div className="bg-neutral-50 p-3 rounded-xl space-y-1 border border-neutral-200">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-neutral-700">Neto a Pagar:</span>
+                  <span className="font-mono text-base font-black text-emerald-700">
+                    ${Math.max(0, (baseSalary || 0) + (commissions || 0) + (bonus || 0) - (deductions || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <p className="text-[10px] text-neutral-500">
+                  Las comisiones se calculan automáticamente de órdenes entregadas (editables). Al guardar, se registra automáticamente el gasto en Finanzas.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">

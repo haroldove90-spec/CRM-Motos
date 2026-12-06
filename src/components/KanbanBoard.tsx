@@ -22,6 +22,7 @@ import { WhatsAppModal } from './WhatsAppModal';
 import { HojaDeServicioPDFModal } from './HojaDeServicioPDFModal';
 import { EditOrderModal } from './EditOrderModal';
 import { OrderDetailModal } from './OrderDetailModal';
+import { getOrderBalance } from '../lib/security';
 
 interface KanbanProps {
   onSelectOrder?: (order: ServiceOrder) => void;
@@ -37,9 +38,11 @@ interface ColumnConfig {
 const COLUMNS: ColumnConfig[] = [
   { id: 'pendiente', title: 'Pendiente', dotColor: 'bg-[#AAA8A9]' },
   { id: 'en_diagnostico', title: 'En Diagnóstico', dotColor: 'bg-[#010101]' },
-  { id: 'esperando_aprobacion', title: 'Esperando Aprobación', dotColor: 'bg-[#DD040F]' },
+  { id: 'esperando_aprobacion', title: 'Esperando Aprobación', dotColor: 'bg-amber-500' },
   { id: 'en_reparacion', title: 'En Reparación', dotColor: 'bg-[#DD040F]' },
-  { id: 'listo_entrega', title: 'Listo para Entrega', dotColor: 'bg-[#010101]' },
+  { id: 'esperando_refaccion', title: 'Esperando Refacción', dotColor: 'bg-orange-500' },
+  { id: 'pruebas_calidad', title: 'Pruebas y Calidad', dotColor: 'bg-blue-600' },
+  { id: 'listo_entrega', title: 'Listo para Entrega', dotColor: 'bg-emerald-600' },
   { id: 'entregado', title: 'Entregado', dotColor: 'bg-[#AAA8A9]' },
 ];
 
@@ -48,17 +51,20 @@ const ORDER_FLOW: OrderStatus[] = [
   'en_diagnostico',
   'esperando_aprobacion',
   'en_reparacion',
+  'esperando_refaccion',
+  'pruebas_calidad',
   'listo_entrega',
   'entregado',
 ];
 
 export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilterId }) => {
-  const { orders, updateOrderStatus, deleteServiceOrder } = useCRM();
+  const { orders, updateOrderStatus, deleteServiceOrder, showToast } = useCRM();
   const [selectedTicketOrder, setSelectedTicketOrder] = useState<ServiceOrder | null>(null);
   const [selectedWhatsAppOrder, setSelectedWhatsAppOrder] = useState<ServiceOrder | null>(null);
   const [selectedPdfOrder, setSelectedPdfOrder] = useState<ServiceOrder | null>(null);
   const [selectedEditOrder, setSelectedEditOrder] = useState<ServiceOrder | null>(null);
   const [viewingOrderId, setViewingOrderId] = useState<string | null>(null);
+  const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<ServiceOrder | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   const filteredOrders = orders.filter((o) => {
@@ -103,8 +109,8 @@ export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilt
         </div>
       </div>
 
-      {/* Responsive Kanban Columns */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5 items-start overflow-x-auto pb-4">
+      {/* Horizontal Scrollable 8-Stage Kanban Columns */}
+      <div className="flex gap-3.5 items-start overflow-x-auto pb-4">
         {COLUMNS.map((col) => {
           const colOrders = filteredOrders.filter((o) => o.status === col.id);
           const colIndex = ORDER_FLOW.indexOf(col.id);
@@ -112,7 +118,7 @@ export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilt
           return (
             <div
               key={col.id}
-              className="bg-[#F1F2F3] rounded-2xl p-3 border border-[#AAA8A9]/30 flex flex-col min-w-[260px] sm:min-w-0"
+              className="bg-[#F1F2F3] rounded-2xl p-3 border border-[#AAA8A9]/30 flex flex-col w-[275px] shrink-0"
             >
               {/* Column Header */}
               <div className="flex items-center justify-between mb-3 px-1">
@@ -135,7 +141,7 @@ export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilt
                   </div>
                 ) : (
                   colOrders.map((order) => {
-                    const balance = Math.max(0, order.total - (order.deposit || 0));
+                    const balance = getOrderBalance(order);
                     return (
                       <div
                         key={order.id}
@@ -243,11 +249,7 @@ export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilt
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => {
-                                if (window.confirm(`¿Confirmas eliminar la orden ${order.id} de ${order.customerName}? Esta acción no se puede deshacer.`)) {
-                                  deleteServiceOrder(order.id);
-                                }
-                              }}
+                              onClick={() => setConfirmDeleteOrder(order)}
                               title="Eliminar orden"
                               className="p-1.5 rounded-lg bg-[#F1F2F3] hover:bg-[#DD040F] hover:text-white text-neutral-400 transition cursor-pointer"
                             >
@@ -329,6 +331,45 @@ export const KanbanBoard: React.FC<KanbanProps> = ({ onSelectOrder, mechanicFilt
       {/* Order Detail Modal */}
       {viewingOrderId && (
         <OrderDetailModal orderId={viewingOrderId} onClose={() => setViewingOrderId(null)} />
+      )}
+
+      {/* Inline Delete Confirmation Modal */}
+      {confirmDeleteOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl p-5 shadow-2xl border border-neutral-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-red-50 text-[#DD040F] shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="font-black text-sm text-[#010101]">Eliminar Orden {confirmDeleteOrder.id}</h4>
+                <p className="text-xs text-neutral-600 mt-1">
+                  ¿Confirmas eliminar la orden de <strong>{confirmDeleteOrder.customerName}</strong>? Esta acción no se puede deshacer.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOrder(null)}
+                className="px-3.5 py-2 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-xs font-bold text-neutral-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deleteServiceOrder(confirmDeleteOrder.id);
+                  showToast(`Orden ${confirmDeleteOrder.id} eliminada.`, 'info');
+                  setConfirmDeleteOrder(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold cursor-pointer"
+              >
+                Sí, eliminar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

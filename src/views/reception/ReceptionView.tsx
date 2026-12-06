@@ -28,11 +28,14 @@ import {
   Sparkles,
   ShoppingCart,
   AlertCircle,
+  X,
 } from 'lucide-react';
 import { TicketModal } from '../../components/TicketModal';
 import { WhatsAppModal } from '../../components/WhatsAppModal';
 import { CounterPOSAndCashCutTab } from './CounterPOSAndCashCutTab';
 import { DeliveryAlertsTab } from './DeliveryAlertsTab';
+import { ComplaintsAndCampaignsTab } from '../client/ComplaintsAndCampaignsTab';
+import { getOrderPaidAmount, getOrderBalance, formatOrderFolio } from '../../lib/security';
 
 interface ReceptionViewProps {
   activeModule?: string;
@@ -55,6 +58,7 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
     deleteMotorcycle,
     deleteServiceOrder,
     deleteProfecoContract,
+    showToast,
   } = useCRM();
 
   const [subTab, setSubTab] = useState<string>(activeModule);
@@ -81,8 +85,16 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
   const [viewingProfecoContract, setViewingProfecoContract] = useState<ProfecoContract | null>(null);
   const [editingProfecoContract, setEditingProfecoContract] = useState<ProfecoContract | null>(null);
   const [isCreatingProfecoContract, setIsCreatingProfecoContract] = useState(false);
+  const [profecoInitialOrderId, setProfecoInitialOrderId] = useState<string | undefined>(undefined);
   const [profecoSearch, setProfecoSearch] = useState('');
   const [profecoStatusFilter, setProfecoStatusFilter] = useState('all');
+
+  // Inline Delete Confirmation Modal
+  const [confirmDelete, setConfirmDelete] = useState<{
+    type: 'profeco' | 'order' | 'customer' | 'motorcycle';
+    id: string;
+    label: string;
+  } | null>(null);
 
   // Search & Filter in Historial
   const [historySearch, setHistorySearch] = useState('');
@@ -139,9 +151,7 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
   });
 
   const handleDeleteProfecoContract = (id: string, folio: string) => {
-    if (window.confirm(`¿Confirmas que deseas eliminar el Contrato PROFECO con Folio ${folio}? Esta acción no se puede deshacer.`)) {
-      deleteProfecoContract(id);
-    }
+    setConfirmDelete({ type: 'profeco', id, label: `el Contrato PROFECO ${folio}` });
   };
 
   const filteredCustomers = customers.filter(
@@ -160,6 +170,7 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
       email: newCustEmail,
       address: newCustAddress,
     });
+    showToast(`Cliente ${newCustName} registrado.`, 'success');
     setNewCustName('');
     setNewCustPhone('');
     setNewCustEmail('');
@@ -177,6 +188,7 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
       email: newCustEmail,
       address: newCustAddress,
     });
+    showToast('Datos del cliente actualizados.', 'success');
     setEditingCustomer(null);
   };
 
@@ -191,25 +203,30 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
       vin: editMotoVin.toUpperCase(),
       currentMileage: Number(editMotoMileage),
     });
+    showToast('Datos de la motocicleta actualizados.', 'success');
     setEditingMotorcycle(null);
   };
 
   const handleDeleteOrder = (orderId: string, folio: string | number) => {
-    if (window.confirm(`¿Estás seguro de eliminar el registro de la orden ${folio}? Esta acción no se puede deshacer.`)) {
-      deleteServiceOrder(orderId);
-    }
+    setConfirmDelete({ type: 'order', id: orderId, label: `la orden de servicio ${folio}` });
   };
 
   const handleDeleteCustomer = (customerId: string, name: string) => {
-    if (window.confirm(`¿Estás seguro de eliminar a ${name} y sus motocicletas vinculadas?`)) {
-      deleteCustomer(customerId);
-    }
+    setConfirmDelete({ type: 'customer', id: customerId, label: `al cliente ${name} y sus motocicletas vinculadas` });
   };
 
   const handleDeleteMotorcycle = (motoId: string, model: string, plate: string) => {
-    if (window.confirm(`¿Estás seguro de eliminar la motocicleta ${model} (${plate})?`)) {
-      deleteMotorcycle(motoId);
-    }
+    setConfirmDelete({ type: 'motorcycle', id: motoId, label: `la motocicleta ${model} (${plate})` });
+  };
+
+  const executeConfirmedDelete = () => {
+    if (!confirmDelete) return;
+    if (confirmDelete.type === 'profeco') deleteProfecoContract(confirmDelete.id);
+    else if (confirmDelete.type === 'order') deleteServiceOrder(confirmDelete.id);
+    else if (confirmDelete.type === 'customer') deleteCustomer(confirmDelete.id);
+    else if (confirmDelete.type === 'motorcycle') deleteMotorcycle(confirmDelete.id);
+    showToast(`Se eliminó ${confirmDelete.label}.`, 'info');
+    setConfirmDelete(null);
   };
 
   return (
@@ -224,6 +241,16 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
           onViewOrder={(order) => setSelectedOrder(order)}
           onContactClient={(order) => setWhatsAppOrder(order)}
         />
+      )}
+
+      {/* SUBTAB QUEJAS & CRM */}
+      {subTab === 'complaints' && (
+        <ComplaintsAndCampaignsTab mode="complaints" isStaffView={true} />
+      )}
+
+      {/* SUBTAB CAMPAÑAS WHATSAPP */}
+      {subTab === 'campaigns' && (
+        <ComplaintsAndCampaignsTab mode="campaigns" isStaffView={true} />
       )}
 
       {/* SUBTAB 1: NUEVA RECEPCIÓN (CHECKIN CON HOJA OFICIAL) */}
@@ -382,6 +409,19 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
                                 title="Ver diagnóstico, tiempos y cobro"
                               >
                                 <Eye className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Contrato PROFECO vinculado */}
+                              <button
+                                onClick={() => {
+                                  setEditingProfecoContract(null);
+                                  setProfecoInitialOrderId(ord.id);
+                                  setIsCreatingProfecoContract(true);
+                                }}
+                                className="p-1.5 bg-neutral-100 hover:bg-neutral-200 text-[#DD040F] rounded-lg text-xs transition cursor-pointer"
+                                title="Generar Contrato PROFECO para esta orden"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
                               </button>
 
                               {/* Editar registro */}
@@ -1004,13 +1044,13 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
               <div className="p-3 bg-neutral-100 rounded-xl border border-neutral-200 text-xs text-right">
                 <span className="text-[10px] uppercase font-bold text-[#DD040F] block">Saldos por Cobrar</span>
                 <span className="font-black text-sm font-mono text-[#010101]">
-                  ${orders.reduce((acc, o) => acc + Math.max(0, o.total - (o.deposit || 0)), 0).toLocaleString()} MXN
+                  ${orders.reduce((acc, o) => acc + getOrderBalance(o), 0).toLocaleString('es-MX')} MXN
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-neutral-300 shadow-2xs overflow-hidden">
+          <div className="bg-white rounded-2xl border border-neutral-300 shadow-2xs overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#010101] text-white font-bold text-[11px] uppercase tracking-wider">
                 <tr>
@@ -1026,10 +1066,11 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {orders.map((ord) => {
-                  const balance = Math.max(0, ord.total - (ord.deposit || 0));
+                  const paid = getOrderPaidAmount(ord);
+                  const balance = getOrderBalance(ord);
                   return (
                     <tr key={ord.id} className="hover:bg-neutral-50">
-                      <td className="p-3 font-mono font-bold text-[#010101]">{ord.id}</td>
+                      <td className="p-3 font-mono font-bold text-[#010101]">{formatOrderFolio(ord)}</td>
                       <td className="p-3">
                         <strong className="text-[#010101] block">{ord.customerName}</strong>
                         <span className="text-[10px] text-neutral-400 font-mono">{ord.customerPhone}</span>
@@ -1038,18 +1079,18 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
                         {ord.motorcycleInfo.brand} {ord.motorcycleInfo.model}
                         <span className="block font-mono text-[10px] text-neutral-400">{ord.motorcycleInfo.plate}</span>
                       </td>
-                      <td className="p-3 text-right font-mono font-bold text-[#010101]">${ord.total.toLocaleString()}</td>
-                      <td className="p-3 text-right font-mono text-[#010101]">${(ord.deposit || 0).toLocaleString()}</td>
+                      <td className="p-3 text-right font-mono font-bold text-[#010101]">${ord.total.toLocaleString('es-MX')}</td>
+                      <td className="p-3 text-right font-mono text-[#010101]">${paid.toLocaleString('es-MX')}</td>
                       <td className="p-3 text-right font-mono font-bold">
                         {balance > 0 ? (
-                          <span className="text-[#DD040F]">${balance.toLocaleString()}</span>
+                          <span className="text-[#DD040F]">${balance.toLocaleString('es-MX')}</span>
                         ) : (
-                          <span className="text-neutral-500">Liquidado</span>
+                          <span className="text-emerald-700">Liquidado</span>
                         )}
                       </td>
                       <td className="p-3 text-center">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#010101] text-white uppercase">
-                          {ord.status.replace('_', ' ')}
+                          {ord.status.replace(/_/g, ' ')}
                         </span>
                       </td>
                       <td className="p-3 text-center">
@@ -1164,16 +1205,58 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
       {(isCreatingProfecoContract || editingProfecoContract) && (
         <ProfecoContractFormModal
           existingContract={editingProfecoContract}
+          initialOrderId={profecoInitialOrderId}
           onClose={() => {
             setIsCreatingProfecoContract(false);
             setEditingProfecoContract(null);
+            setProfecoInitialOrderId(undefined);
           }}
           onSaved={(savedContract) => {
             setIsCreatingProfecoContract(false);
             setEditingProfecoContract(null);
+            setProfecoInitialOrderId(undefined);
             setViewingProfecoContract(savedContract);
           }}
         />
+      )}
+
+      {/* 8. Inline Delete Confirmation Modal */}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm">Confirmar Eliminación</h3>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar permanentemente <strong className="text-[#010101]">{confirmDelete.label}</strong>? Esta acción no se puede deshacer.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={executeConfirmedDelete}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

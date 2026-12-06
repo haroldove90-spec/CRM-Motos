@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import { Expense } from '../../types/crm';
+import { getOrderPaidAmount } from '../../lib/security';
 import {
   DollarSign,
   TrendingDown,
@@ -11,10 +12,8 @@ import {
   Download,
   Filter,
   CheckCircle2,
-  Calendar,
   Building,
   Receipt,
-  FileText,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -23,14 +22,18 @@ export const FinancesExpensesTab: React.FC = () => {
   const {
     orders,
     counterSales,
+    brandWarranties,
+    brandControlData,
     expenses,
     addExpense,
     deleteExpense,
     settings,
+    showToast,
   } = useCRM();
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<Expense | null>(null);
 
   // New expense form
   const [newConcept, setNewConcept] = useState('');
@@ -60,25 +63,35 @@ export const FinancesExpensesTab: React.FC = () => {
   // 2. Mostrador (refacciones y accesorios al público)
   const counterPartsSales = counterSales.reduce((acc, s) => acc + s.total, 0);
 
-  // Totales de ingresos
-  const totalPartsSales = workshopPartsSales + counterPartsSales;
-  const totalGrossIncome = workshopLaborSales + totalPartsSales;
+  // 3. Cobros de Garantías y Control de Marcas
+  const warrantiesCollected = brandWarranties
+    .filter((w) => w.paymentStatus === 'cobrada')
+    .reduce((acc, w) => acc + w.totalToRecover, 0);
 
-  // Total cobrado real
-  let totalCollected = 0;
-  orders.forEach((o) => {
-    (o.payments || []).forEach((p) => {
-      totalCollected += p.amount;
-    });
-  });
-  totalCollected += counterPartsSales;
+  const brandControlCollected = [
+    ...(brandControlData.dinamo || []),
+    ...(brandControlData.bds || []),
+  ]
+    .filter((r) => r.cobrado === 'SI')
+    .reduce((acc, r) => acc + Number(r.cantidad || 0), 0);
+
+  const totalBrandIncome = warrantiesCollected + brandControlCollected;
+
+  // Totales de ingresos cotizados / facturados
+  const totalPartsSales = workshopPartsSales + counterPartsSales;
+  const totalGrossIncome = workshopLaborSales + totalPartsSales + totalBrandIncome;
+
+  // Total cobrado real (evita doble conteo de anticipo + abonos)
+  const ordersCollected = orders.reduce((acc, o) => acc + getOrderPaidAmount(o), 0);
+  const totalCollected = ordersCollected + counterPartsSales + totalBrandIncome;
 
   // Gastos
   const totalExpenses = expenses.reduce((acc, e) => acc + e.amount, 0);
   const deductibleExpenses = expenses.filter((e) => e.taxDeductible).reduce((acc, e) => acc + e.amount, 0);
   const nonDeductibleExpenses = totalExpenses - deductibleExpenses;
 
-  // Utilidad estimada operativa
+  // Utilidad neta real (cobrados - gastos) y operativa
+  const netRealProfit = totalCollected - totalExpenses;
   const netOperatingProfit = totalGrossIncome - totalExpenses;
 
   // Filtered expenses
@@ -105,6 +118,7 @@ export const FinancesExpensesTab: React.FC = () => {
       notes: newNotes.trim() || undefined,
     });
 
+    showToast(`Gasto "${newConcept.trim()}" registrado correctamente.`, 'success');
     setNewConcept('');
     setNewAmount(0);
     setNewInvoiceNumber('');
@@ -141,11 +155,12 @@ export const FinancesExpensesTab: React.FC = () => {
         ['Ventas de Mano de Obra (Taller)', `$${workshopLaborSales.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Servicios mecánicos facturables'],
         ['Ventas de Refacciones en Taller', `$${workshopPartsSales.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Piezas instaladas en reparaciones'],
         ['Ventas Mostrador al Público', `$${counterPartsSales.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Venta rápida de mostrador y accesorios'],
-        ['TOTAL INGRESOS BRUTOS', `$${totalGrossIncome.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Total facturable / cobrado'],
-        ['Gastos Operativos Deducibles (SAT)', `$${deductibleExpenses.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Con CFDI / Factura fiscal'],
+        ['Recuperación Garantías y Marcas', `$${totalBrandIncome.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Cobrado de plantas y marcas oficiales'],
+        ['TOTAL INGRESOS COBRADOS REALES', `$${totalCollected.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Efectivamente ingresado a caja/bancos'],
+        ['Gastos Operativos Deducibles (SAT)', `$${deductibleExpenses.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Con CFDI / Factura fiscal (incl. proveedores/nómina)'],
         ['Gastos No Deducibles (Caja Chica)', `$${nonDeductibleExpenses.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Sin comprobante fiscal'],
         ['TOTAL EGRESOS Y GASTOS', `$${totalExpenses.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Total de egresos registrados'],
-        ['UTILIDAD OPERATIVA PRE-IMPUESTOS', `$${netOperatingProfit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Base gravable estimada'],
+        ['UTILIDAD NETA REAL (COBRADO - GASTOS)', `$${netRealProfit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}`, 'Flujo neto del periodo'],
       ],
       headStyles: { fillColor: primaryColor, textColor: 255 },
       styles: { fontSize: 8.5 },
@@ -226,24 +241,38 @@ export const FinancesExpensesTab: React.FC = () => {
         </div>
       </div>
 
-      {/* KPI Cards: Resumen de ventas, cobros y gastos */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      {/* KPI Cards: Resumen de ingresos cobrados reales, facturación, gastos y utilidad */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        {/* Ingresos Cobrados Reales */}
+        <div className="bg-neutral-900 text-white p-4 rounded-2xl shadow-2xs">
+          <div className="flex items-center justify-between text-neutral-400 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider">Ingresos Cobrados</span>
+            <DollarSign className="w-4 h-4 text-emerald-400" />
+          </div>
+          <p className="text-2xl font-black text-emerald-400 font-mono">
+            ${totalCollected.toLocaleString('es-MX')}
+          </p>
+          <span className="text-[10px] text-neutral-300 font-medium block">
+            Taller (${ordersCollected.toLocaleString()}) + POS (${counterPartsSales.toLocaleString()}) + Marcas (${totalBrandIncome.toLocaleString()})
+          </span>
+        </div>
+
         {/* Ventas Taller (Mano de obra) */}
         <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
           <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Mano de Obra (Taller)</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider">Mano de Obra</span>
             <DollarSign className="w-4 h-4 text-[#DD040F]" />
           </div>
           <p className="text-2xl font-black text-[#010101] font-mono">
             ${workshopLaborSales.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">Reparaciones de taller</span>
+          <span className="text-[10px] text-neutral-500 font-medium">Servicios autorizados en taller</span>
         </div>
 
         {/* Ventas Refacciones (Taller + Mostrador) */}
         <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
           <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Venta de Refacciones</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider">Venta Refacciones</span>
             <TrendingUp className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="text-2xl font-black text-[#010101] font-mono">
@@ -257,7 +286,7 @@ export const FinancesExpensesTab: React.FC = () => {
         {/* Total Gastos */}
         <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
           <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Gastos Operativos</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider">Gastos Totales</span>
             <TrendingDown className="w-4 h-4 text-rose-600" />
           </div>
           <p className="text-2xl font-black text-rose-600 font-mono">
@@ -268,16 +297,18 @@ export const FinancesExpensesTab: React.FC = () => {
           </span>
         </div>
 
-        {/* Utilidad Operativa Neta */}
+        {/* Utilidad Neta Real */}
         <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
           <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Utilidad Operativa</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider">Utilidad Neta Real</span>
             <Building className="w-4 h-4 text-[#010101]" />
           </div>
-          <p className={`text-2xl font-black font-mono ${netOperatingProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
-            ${netOperatingProfit.toLocaleString('es-MX')}
+          <p className={`text-2xl font-black font-mono ${netRealProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+            ${netRealProfit.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">Margen bruto antes de ISR</span>
+          <span className="text-[10px] text-neutral-500 font-medium">
+            Operativa cotizada: ${netOperatingProfit.toLocaleString('es-MX')}
+          </span>
         </div>
       </div>
 
@@ -303,6 +334,7 @@ export const FinancesExpensesTab: React.FC = () => {
               <option value="renta">Renta</option>
               <option value="servicios_luz_agua">Luz / Agua / Servicios</option>
               <option value="nomina_imss">Nómina / IMSS</option>
+              <option value="proveedores">Proveedores / Compras</option>
               <option value="herramientas">Herramientas</option>
               <option value="consumibles_taller">Consumibles Taller</option>
               <option value="mantenimiento_instalaciones">Mantenimiento</option>
@@ -359,12 +391,8 @@ export const FinancesExpensesTab: React.FC = () => {
                   </td>
                   <td className="py-3 px-4 text-center">
                     <button
-                      onClick={() => {
-                        if (window.confirm(`¿Eliminar gasto "${expense.concept}"?`)) {
-                          deleteExpense(expense.id);
-                        }
-                      }}
-                      className="p-1 text-neutral-400 hover:text-[#DD040F] transition"
+                      onClick={() => setConfirmDeleteExpense(expense)}
+                      className="p-1 text-neutral-400 hover:text-[#DD040F] transition cursor-pointer"
                       title="Eliminar gasto"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -418,6 +446,7 @@ export const FinancesExpensesTab: React.FC = () => {
                     <option value="renta">Renta Local</option>
                     <option value="servicios_luz_agua">Servicios (Luz/Agua)</option>
                     <option value="nomina_imss">Nómina e IMSS</option>
+                    <option value="proveedores">Proveedores / Compras</option>
                     <option value="herramientas">Herramientas</option>
                     <option value="consumibles_taller">Consumibles Taller</option>
                     <option value="mantenimiento_instalaciones">Mantenimiento</option>
@@ -505,6 +534,43 @@ export const FinancesExpensesTab: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Eliminación de Gasto */}
+      {confirmDeleteExpense && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden border border-neutral-200">
+            <div className="bg-[#010101] px-5 py-3.5 text-white">
+              <h3 className="font-black text-sm">Eliminar Gasto</h3>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar el gasto <strong>"{confirmDeleteExpense.concept}"</strong> por{' '}
+                <strong className="font-mono">${confirmDeleteExpense.amount.toLocaleString('es-MX')}</strong>?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteExpense(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteExpense(confirmDeleteExpense.id);
+                    showToast('Gasto eliminado de la bitácora.', 'info');
+                    setConfirmDeleteExpense(null);
+                  }}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -44,6 +44,7 @@ export const AdminInventoryTab: React.FC = () => {
     importInventoryBulk,
     clearInventory,
     settings,
+    showToast,
   } = useCRM();
 
   // Search & Filter state
@@ -69,6 +70,8 @@ export const AdminInventoryTab: React.FC = () => {
   const [viewingItem, setViewingItem] = useState<InventoryItem | null>(null);
   const [quickAdjustItem, setQuickAdjustItem] = useState<InventoryItem | null>(null);
   const [adjustDelta, setAdjustDelta] = useState<number>(1);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<InventoryItem | null>(null);
+  const [duplicateSkuWarning, setDuplicateSkuWarning] = useState<boolean>(false);
 
   // Form state for adding/editing product
   const [formData, setFormData] = useState({
@@ -564,7 +567,7 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
   // Export to Excel (.xlsx)
   const handleExportToExcel = () => {
     if (inventory.length === 0) {
-      alert('No hay productos en el inventario para exportar.');
+      showToast('No hay productos en el inventario para exportar.', 'error');
       return;
     }
 
@@ -608,6 +611,7 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
       brand: 'Universal',
       unit: 'PZA',
     });
+    setDuplicateSkuWarning(false);
     setShowAddModal(true);
   };
 
@@ -634,21 +638,21 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
     e.preventDefault();
 
     if (!formData.partNumber.trim()) {
-      alert('La Clave / SKU es obligatoria.');
+      showToast('La Clave / SKU es obligatoria.', 'error');
       return;
     }
     if (!formData.name.trim()) {
-      alert('La descripción del producto es obligatoria.');
+      showToast('La descripción del producto es obligatoria.', 'error');
       return;
     }
 
     const exists = inventory.some(
       (i) => i.partNumber.trim().toUpperCase() === formData.partNumber.trim().toUpperCase()
     );
-    if (exists) {
-      if (!confirm(`La clave "${formData.partNumber}" ya existe en el inventario. ¿Deseas agregarla de todos modos?`)) {
-        return;
-      }
+    if (exists && !duplicateSkuWarning) {
+      setDuplicateSkuWarning(true);
+      showToast(`La clave "${formData.partNumber}" ya existe. Presiona "Guardar" nuevamente para confirmar o cambia la clave.`, 'info');
+      return;
     }
 
     addInventoryItem({
@@ -666,7 +670,9 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
       compatibleModels: [],
     });
 
+    setDuplicateSkuWarning(false);
     setShowAddModal(false);
+    showToast(`Producto ${formData.partNumber.trim()} agregado al inventario.`, 'success');
   };
 
   // Submit Edit Product Form
@@ -690,25 +696,36 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
     });
 
     setEditingItem(null);
+    showToast('Producto actualizado correctamente.', 'success');
   };
 
   // Execute quick stock adjustment
   const handleApplyQuickStock = () => {
     if (!quickAdjustItem) return;
-    adjustInventoryStock(quickAdjustItem.id, adjustDelta);
+    adjustInventoryStock(quickAdjustItem.id, adjustDelta, {
+      recordKardex: true,
+      reason: 'Ajuste rápido inventario (Admin)',
+      user: 'Administrador',
+    });
+    showToast(`Stock de ${quickAdjustItem.partNumber} ajustado (${adjustDelta > 0 ? '+' : ''}${adjustDelta}).`, 'success');
     setQuickAdjustItem(null);
   };
 
-  // Delete product confirmation
+  // Delete product confirmation (opens inline modal)
   const handleDeleteProduct = (item: InventoryItem) => {
-    if (confirm(`¿Estás seguro de eliminar el producto "${item.partNumber} - ${item.name}"?`)) {
-      deleteInventoryItem(item.id);
-      if (selectedIds.has(item.id)) {
-        const next = new Set(selectedIds);
-        next.delete(item.id);
-        setSelectedIds(next);
-      }
+    setConfirmDeleteItem(item);
+  };
+
+  const executeDeleteSingleProduct = () => {
+    if (!confirmDeleteItem) return;
+    deleteInventoryItem(confirmDeleteItem.id);
+    if (selectedIds.has(confirmDeleteItem.id)) {
+      const next = new Set(selectedIds);
+      next.delete(confirmDeleteItem.id);
+      setSelectedIds(next);
     }
+    showToast(`Producto ${confirmDeleteItem.partNumber} eliminado.`, 'info');
+    setConfirmDeleteItem(null);
   };
 
   // Copy SQL script
@@ -2185,6 +2202,49 @@ ON inventory FOR ALL USING (true) WITH CHECK (true);`;
               >
                 Entendido
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Single-Product Delete Confirmation Modal */}
+      {confirmDeleteItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm">Eliminar Producto</h3>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteItem(null)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar permanentemente el producto{' '}
+                <strong className="text-[#010101]">
+                  {confirmDeleteItem.partNumber} - {confirmDeleteItem.name}
+                </strong>
+                ?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteItem(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={executeDeleteSingleProduct}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
+                </button>
+              </div>
             </div>
           </div>
         </div>

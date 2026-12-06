@@ -11,7 +11,7 @@ interface HojaDeServicioPDFModalProps {
 }
 
 export const HojaDeServicioPDFModal: React.FC<HojaDeServicioPDFModalProps> = ({ order, onClose }) => {
-  const { settings } = useCRM();
+  const { settings, showToast } = useCRM();
   const printRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -109,7 +109,7 @@ export const HojaDeServicioPDFModal: React.FC<HojaDeServicioPDFModalProps> = ({ 
       pdf.save(`Hoja_de_Servicio_QROMOTOS_${order.id}.pdf`);
     } catch (err) {
       console.error('Error generating PDF:', err);
-      alert('Hubo un error al generar el PDF. Abriendo vista de impresión...');
+      showToast('No se pudo generar el PDF. Abriendo vista de impresión...', 'info');
       window.print();
     } finally {
       setIsExporting(false);

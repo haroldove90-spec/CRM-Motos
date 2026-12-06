@@ -30,11 +30,14 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   const {
     inventory,
     orders,
+    suppliers,
     addInventoryItem,
     updateInventoryItem,
     deleteInventoryItem,
     adjustInventoryStock,
     dispenseInventoryItem,
+    registerInventoryEntry,
+    showToast,
   } = useCRM();
 
   const [subTab, setSubTab] = useState<string>(activeModule);
@@ -69,8 +72,23 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   // Supplier Reception Form State
   const [entryPartId, setEntryPartId] = useState('');
   const [entryQty, setEntryQty] = useState<number>(5);
-  const [entrySupplier, setEntrySupplier] = useState('Distribuidora Motopartes S.A.');
-  const [entryInvoiceRef, setEntryInvoiceRef] = useState('FAC-84920');
+  const [entryCost, setEntryCost] = useState<number>(0);
+  const [entrySupplierId, setEntrySupplierId] = useState('');
+  const [entrySupplier, setEntrySupplier] = useState('');
+  const [entryInvoiceRef, setEntryInvoiceRef] = useState('');
+  const [entryCreatePayable, setEntryCreatePayable] = useState(true);
+  const [entryDueDate, setEntryDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 15);
+    return d.toISOString().split('T')[0];
+  });
+
+  useEffect(() => {
+    const inv = inventory.find((i) => i.id === entryPartId);
+    if (inv) {
+      setEntryCost(inv.costPrice);
+    }
+  }, [entryPartId, inventory]);
 
   // Pending parts requested in active orders
   const pendingRequests: {
@@ -86,7 +104,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   }[] = [];
 
   orders.forEach((o) => {
-    if (['en_reparacion', 'en_diagnostico', 'esperando_refaccion'].includes(o.status)) {
+    if (o.status !== 'entregado') {
       o.items.forEach((it) => {
         if (it.type === 'repuesto' && it.approvedByClient && !it.isDispensed) {
           pendingRequests.push({
@@ -143,6 +161,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   // Viewing, Editing and PDF states
   const [viewingItem, setViewingItem] = useState<InventoryItem | null>(null);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<InventoryItem | null>(null);
   const [showExportPdf, setShowExportPdf] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const catalogPdfRef = useRef<HTMLDivElement>(null);
@@ -192,9 +211,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   };
 
   const handleDeleteItem = (item: InventoryItem) => {
-    if (window.confirm(`¿Confirmas eliminar "${item.name}" [${item.partNumber}] del catálogo de almacén?`)) {
-      deleteInventoryItem(item.id);
-    }
+    setConfirmDeleteItem(item);
   };
 
   const handleDownloadCatalogPdf = async () => {
@@ -235,7 +252,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
       pdf.save(`Catalogo_Almacen_QROMOTOS_${new Date().toISOString().split('T')[0]}.pdf`);
     } catch (err) {
       console.error(err);
-      alert('Error al generar el PDF del catálogo. Por favor use la opción de imprimir.');
+      showToast('Error al generar el PDF del catálogo. Usa la opción de imprimir.', 'error');
     } finally {
       setIsExportingPdf(false);
     }
@@ -243,10 +260,31 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
 
   const handleRegisterEntry = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!entryPartId || entryQty <= 0) return;
-    adjustInventoryStock(entryPartId, entryQty);
-    alert(`¡Se ingresaron ${entryQty} unidades al inventario correctamente!`);
+    if (!entryPartId || entryQty <= 0) {
+      showToast('Selecciona una refacción y cantidad válida.', 'error');
+      return;
+    }
+    const selectedSupplier = suppliers.find((s) => s.id === entrySupplierId);
+    const invoiceNum = entryInvoiceRef.trim() || `ENT-${Date.now().toString().slice(-5)}`;
+    registerInventoryEntry({
+      itemId: entryPartId,
+      quantity: Number(entryQty),
+      newCostPrice: entryCost > 0 ? Number(entryCost) : undefined,
+      supplierId: selectedSupplier?.id,
+      invoiceNumber: invoiceNum,
+      dueDate: entryDueDate,
+      createPayable: entryCreatePayable && entryCost > 0,
+      user: 'Almacén',
+      notes: selectedSupplier ? undefined : entrySupplier.trim() || undefined,
+    });
+    showToast(
+      entryCreatePayable && entryCost > 0
+        ? `Entrada registrada (${entryQty} pzas), Kardex actualizado y cuenta por pagar creada.`
+        : `Entrada registrada (${entryQty} pzas) y Kardex actualizado.`,
+      'success'
+    );
     setEntryQty(5);
+    setEntryInvoiceRef('');
   };
 
   return (
@@ -481,14 +519,26 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                       <td className="p-3 text-center">
                         <div className="flex items-center justify-center gap-1">
                           <button
-                            onClick={() => adjustInventoryStock(item.id, -1)}
+                            onClick={() =>
+                              adjustInventoryStock(item.id, -1, {
+                                recordKardex: true,
+                                reason: 'Ajuste rápido catálogo (-1)',
+                                user: 'Almacén',
+                              })
+                            }
                             className="w-6 h-6 rounded bg-neutral-100 hover:bg-neutral-200 font-bold text-[#010101] text-xs flex items-center justify-center cursor-pointer"
                             title="Restar 1 pza"
                           >
                             -
                           </button>
                           <button
-                            onClick={() => adjustInventoryStock(item.id, 1)}
+                            onClick={() =>
+                              adjustInventoryStock(item.id, 1, {
+                                recordKardex: true,
+                                reason: 'Ajuste rápido catálogo (+1)',
+                                user: 'Almacén',
+                              })
+                            }
                             className="w-6 h-6 rounded bg-neutral-100 hover:bg-neutral-200 font-bold text-[#010101] text-xs flex items-center justify-center cursor-pointer"
                             title="Sumar 1 pza"
                           >
@@ -574,8 +624,8 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                   <button
                     onClick={() => {
                       const res = dispenseInventoryItem(req.orderId, req.itemId);
-                      if (!res.success) alert(res.error);
-                      else alert('¡Pieza surtida y stock descontado exitosamente!');
+                      if (!res.success) showToast(res.error || 'No se pudo surtir la pieza.', 'error');
+                      else showToast('Pieza surtida, stock descontado y registrado en Kardex.', 'success');
                     }}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white font-bold text-xs transition shadow-xs cursor-pointer"
                   >
@@ -621,7 +671,14 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 <div className="flex items-center justify-between pt-2 border-t border-neutral-100 text-xs">
                   <span className="text-neutral-500">Sugerido pedir: {item.minStock * 2 - item.stock} pzas</span>
                   <button
-                    onClick={() => adjustInventoryStock(item.id, 5)}
+                    onClick={() => {
+                      adjustInventoryStock(item.id, 5, {
+                        recordKardex: true,
+                        reason: 'Reposición rápida desde alerta mínimo',
+                        user: 'Almacén',
+                      });
+                      showToast(`+5 pzas recibidas de ${item.name} (registrado en Kardex).`, 'success');
+                    }}
                     className="px-2.5 py-1 bg-[#010101] text-white rounded-lg text-[11px] font-bold hover:bg-neutral-800 transition cursor-pointer"
                   >
                     + Recibir 5 pzas
@@ -676,6 +733,44 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 </div>
 
                 <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Costo Unitario ($ MXN)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={entryCost}
+                    onChange={(e) => setEntryCost(Number(e.target.value))}
+                    className="w-full p-2 bg-white border border-neutral-200 rounded-lg text-xs font-mono font-bold text-[#010101]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Proveedor / Distribuidor</label>
+                  {suppliers.length > 0 ? (
+                    <select
+                      value={entrySupplierId}
+                      onChange={(e) => setEntrySupplierId(e.target.value)}
+                      className="w-full p-2 bg-white border border-neutral-200 rounded-lg text-xs text-[#010101]"
+                    >
+                      <option value="">-- Seleccionar proveedor registrado --</option>
+                      {suppliers.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.name} ({sup.category})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={entrySupplier}
+                      onChange={(e) => setEntrySupplier(e.target.value)}
+                      placeholder="Distribuidor Autorizado Motul / Brembo / NGK"
+                      className="w-full p-2 bg-white border border-neutral-200 rounded-lg text-xs text-[#010101]"
+                    />
+                  )}
+                </div>
+
+                <div>
                   <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Factura / Remisión</label>
                   <input
                     type="text"
@@ -686,15 +781,27 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                   />
                 </div>
 
-                <div className="sm:col-span-3">
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Proveedor / Distribuidor</label>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Vencimiento Pago</label>
                   <input
-                    type="text"
-                    value={entrySupplier}
-                    onChange={(e) => setEntrySupplier(e.target.value)}
-                    placeholder="Distribuidor Autorizado Motul / Brembo / NGK"
+                    type="date"
+                    value={entryDueDate}
+                    onChange={(e) => setEntryDueDate(e.target.value)}
                     className="w-full p-2 bg-white border border-neutral-200 rounded-lg text-xs text-[#010101]"
                   />
+                </div>
+
+                <div className="sm:col-span-3 flex items-center gap-2 pt-1">
+                  <input
+                    id="create-payable-chk"
+                    type="checkbox"
+                    checked={entryCreatePayable}
+                    onChange={(e) => setEntryCreatePayable(e.target.checked)}
+                    className="rounded border-neutral-300 accent-[#DD040F]"
+                  />
+                  <label htmlFor="create-payable-chk" className="text-xs font-semibold text-neutral-700 cursor-pointer">
+                    Registrar también factura en Cuentas por Pagar (Total compra: <strong className="font-mono">${(entryQty * entryCost).toLocaleString('es-MX')}</strong>)
+                  </label>
                 </div>
 
                 <div className="flex items-end">
@@ -916,6 +1023,43 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Eliminación */}
+      {confirmDeleteItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white">
+              <h3 className="font-black text-sm">Eliminar Refacción</h3>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar <strong>{confirmDeleteItem.name}</strong>{' '}
+                <span className="font-mono text-[#DD040F]">[{confirmDeleteItem.partNumber}]</span> del catálogo de almacén?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteItem(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteInventoryItem(confirmDeleteItem.id);
+                    showToast(`Refacción ${confirmDeleteItem.partNumber} eliminada.`, 'info');
+                    setConfirmDeleteItem(null);
+                  }}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

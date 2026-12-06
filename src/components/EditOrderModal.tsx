@@ -9,7 +9,7 @@ interface EditOrderModalProps {
 }
 
 export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose }) => {
-  const { updateServiceOrder } = useCRM();
+  const { updateServiceOrder, staff, settings, showToast } = useCRM();
 
   const [customerName, setCustomerName] = useState(order.customerName);
   const [customerPhone, setCustomerPhone] = useState(order.customerPhone);
@@ -26,10 +26,14 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose }
   const [reasonForVisit, setReasonForVisit] = useState(order.reasonForVisit);
   const [status, setStatus] = useState(order.status);
   const [priority, setPriority] = useState(order.priority);
+  const [assignedMechanicId, setAssignedMechanicId] = useState(order.assignedMechanicId || '');
+  const [promisedDeliveryDate, setPromisedDeliveryDate] = useState(order.promisedDeliveryDate || '');
+  const [serviceType, setServiceType] = useState(order.serviceType || 'particular');
+  const [isWarrantyReentry, setIsWarrantyReentry] = useState(Boolean(order.isWarrantyReentry));
   const [items, setItems] = useState(order.items);
 
   const [newItemDesc, setNewItemDesc] = useState('');
-  const [newItemPrice, setNewItemPrice] = useState(350);
+  const [newItemPrice, setNewItemPrice] = useState(settings.standardLaborHourRate || 350);
 
   const handleAddItem = () => {
     if (!newItemDesc.trim()) return;
@@ -54,9 +58,11 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose }
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const taxRate = settings.taxPercentage ?? 16;
     const subtotal = items.reduce((acc, it) => acc + (it.approvedByClient ? it.totalPrice : 0), 0);
-    const tax = Math.round(subtotal * 0.16);
-    const total = subtotal + tax;
+    const tax = Number(((subtotal * taxRate) / 100).toFixed(2));
+    const total = Number((subtotal + tax).toFixed(2));
+    const assignedStaff = staff.find((s) => s.id === assignedMechanicId);
 
     updateServiceOrder(order.id, {
       customerName,
@@ -79,13 +85,19 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose }
       reasonForVisit,
       status,
       priority,
+      assignedMechanicId: assignedMechanicId || undefined,
+      assignedMechanicName: assignedStaff?.fullName,
+      promisedDeliveryDate: promisedDeliveryDate || undefined,
+      serviceType: serviceType as any,
+      isWarrantyReentry,
       items,
       subtotal,
       tax,
       total,
+      estimatedTotal: total,
     });
 
-    alert('¡Registro actualizado exitosamente!');
+    showToast(`Orden ${order.id} actualizada exitosamente.`, 'success');
     onClose();
   };
 
@@ -252,6 +264,59 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose }
               </select>
             </div>
           </div>
+
+          {/* Mechanic, Promised Date, Service Type & Reentry */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div>
+              <label className="block text-neutral-600 font-bold mb-1">Mecánico Asignado</label>
+              <select
+                value={assignedMechanicId}
+                onChange={(e) => setAssignedMechanicId(e.target.value)}
+                className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg font-bold text-[#010101]"
+              >
+                <option value="">-- Sin Asignar --</option>
+                {staff
+                  .filter((s) => s.role === 'mechanic')
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fullName}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-neutral-600 font-bold mb-1">Fecha Prometida Entrega</label>
+              <input
+                type="date"
+                value={promisedDeliveryDate}
+                onChange={(e) => setPromisedDeliveryDate(e.target.value)}
+                className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg font-mono text-[#010101]"
+              />
+            </div>
+            <div>
+              <label className="block text-neutral-600 font-bold mb-1">Tipo de Servicio</label>
+              <select
+                value={serviceType}
+                onChange={(e) => setServiceType(e.target.value as any)}
+                className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-[#010101]"
+              >
+                <option value="particular">Particular</option>
+                <option value="mantenimiento_marca">Mantenimiento de Marca</option>
+                <option value="garantia_marca">Garantía de Marca</option>
+                <option value="armado_activacion">Armado / Activación</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isWarrantyReentry}
+              onChange={(e) => setIsWarrantyReentry(e.target.checked)}
+              className="w-4 h-4 accent-[#DD040F]"
+            />
+            <span className="text-xs font-bold text-amber-900">Reingreso por Garantía de Taller (90 días)</span>
+          </label>
 
           <div>
             <label className="block text-neutral-600 font-bold mb-1">Motivo de Visita / Observaciones</label>

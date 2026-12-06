@@ -1,47 +1,63 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import { ServiceOrder } from '../../types/crm';
+import { formatOrderFolio } from '../../lib/security';
 import {
-  AlertTriangle,
-  ShieldCheck,
   Plus,
-  CheckCircle2,
-  Clock,
-  DollarSign,
-  FileText,
-  User,
-  Bike,
-  Sparkles,
+  Eye,
 } from 'lucide-react';
 
 interface AdditionalFindingsProps {
   mode: 'findings' | 'reentries';
+  mechanicName?: string;
+  canApprove?: boolean;
   onViewOrder: (order: ServiceOrder) => void;
 }
 
 export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps> = ({
   mode,
+  mechanicName,
+  canApprove = false,
   onViewOrder,
 }) => {
-  const { orders, addFindingToOrder, approveFinding, staff } = useCRM();
+  const { orders, addFindingToOrder, approveFinding, staff, showToast } = useCRM();
+
+  const defaultReporter =
+    mechanicName || staff.find((s) => s.role === 'mechanic')?.fullName || 'Técnico en Turno';
 
   // New finding state
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string>(orders[0]?.id || '');
   const [findingDesc, setFindingDesc] = useState('');
   const [estimatedCost, setEstimatedCost] = useState<number>(0);
-  const [reporterName, setReporterName] = useState('Miguel "Micky" Torres');
+  const [reporterName, setReporterName] = useState(defaultReporter);
+
+  useEffect(() => {
+    if (orders.length > 0 && !orders.some((o) => o.id === selectedOrderId)) {
+      setSelectedOrderId(orders[0].id);
+    }
+  }, [orders, selectedOrderId]);
+
+  useEffect(() => {
+    if (mechanicName) {
+      setReporterName(mechanicName);
+    }
+  }, [mechanicName]);
 
   const handleCreateFinding = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOrderId || !findingDesc.trim() || estimatedCost <= 0) return;
+    if (!selectedOrderId || !findingDesc.trim() || estimatedCost <= 0) {
+      showToast('Completa la orden, descripción y costo estimado.', 'error');
+      return;
+    }
 
     addFindingToOrder(selectedOrderId, {
       description: findingDesc.trim(),
       estimatedCost: Number(estimatedCost),
-      reportedBy: reporterName,
+      reportedBy: reporterName.trim() || defaultReporter,
     });
 
+    showToast('Imprevisto reportado a Recepción y Cliente.', 'success');
     setFindingDesc('');
     setEstimatedCost(0);
     setShowAddModal(false);
@@ -89,74 +105,100 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
 
           {/* Listado de Imprevistos por Orden */}
           <div className="space-y-4">
-            {orders.map((order) => {
-              const findings = order.additionalFindings || [];
-              if (findings.length === 0) return null;
+            {orders.filter((o) => (o.additionalFindings || []).length > 0).length === 0 ? (
+              <div className="bg-white rounded-2xl border border-neutral-200 p-8 text-center text-xs text-neutral-400">
+                No hay trabajos adicionales ni imprevistos reportados en las órdenes activas.
+              </div>
+            ) : (
+              orders.map((order) => {
+                const findings = order.additionalFindings || [];
+                if (findings.length === 0) return null;
 
-              return (
-                <div key={order.id} className="bg-white rounded-2xl border border-neutral-200 shadow-2xs p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-black text-[#010101] text-sm">
-                        {order.orderNumber}
-                      </span>
-                      <span className="text-neutral-400">•</span>
-                      <span className="font-bold text-neutral-700 text-xs">
-                        {order.motorcycleInfo?.brand || (order as any).motorcycleBrand || 'Moto'} {order.motorcycleInfo?.model || (order as any).motorcycleModel || ''} ({order.customerName})
-                      </span>
-                    </div>
-                    <span className="text-xs text-neutral-400 font-mono">
-                      {findings.length} imprevisto(s) reportado(s)
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                    {findings.map((f) => (
-                      <div
-                        key={f.id}
-                        className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 text-xs ${
-                          f.approvedByClient
-                            ? 'bg-emerald-50/60 border-emerald-200'
-                            : 'bg-amber-50/60 border-amber-200'
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="font-mono font-bold text-neutral-800">
-                              Costo Estimado: ${f.estimatedCost.toLocaleString('es-MX')} MXN
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                                f.approvedByClient
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-amber-600 text-white'
-                              }`}
-                            >
-                              {f.approvedByClient ? 'Autorizado x Cliente' : 'Esperando Autorización'}
-                            </span>
-                          </div>
-                          <p className="font-semibold text-neutral-900 mt-1">{f.description}</p>
-                          <span className="text-[10px] text-neutral-500 block mt-1">
-                            Reportó: {f.reportedBy} • {new Date(f.reportedAt || f.createdAt || Date.now()).toLocaleDateString('es-MX')}
-                          </span>
-                        </div>
-
-                        {!f.approvedByClient && (
-                          <div className="pt-2 border-t border-amber-200/60 flex justify-end">
-                            <button
-                              onClick={() => approveFinding(order.id, f.id, true)}
-                              className="px-3 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition"
-                            >
-                              Autorizar y Sumar al Presupuesto
-                            </button>
-                          </div>
-                        )}
+                return (
+                  <div key={order.id} className="bg-white rounded-2xl border border-neutral-200 shadow-2xs p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-black text-[#010101] text-sm">
+                          {formatOrderFolio(order)}
+                        </span>
+                        <span className="text-neutral-400">•</span>
+                        <span className="font-bold text-neutral-700 text-xs">
+                          {order.motorcycleInfo?.brand || (order as any).motorcycleBrand || 'Moto'} {order.motorcycleInfo?.model || (order as any).motorcycleModel || ''} ({order.customerName})
+                        </span>
                       </div>
-                    ))}
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-neutral-400 font-mono">
+                          {findings.length} imprevisto(s)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onViewOrder(order)}
+                          className="flex items-center gap-1 px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 text-[#010101] rounded-lg text-[11px] font-bold transition cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Ver Orden</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      {findings.map((f) => (
+                        <div
+                          key={f.id}
+                          className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 text-xs ${
+                            f.approvedByClient
+                              ? 'bg-emerald-50/60 border-emerald-200'
+                              : 'bg-amber-50/60 border-amber-200'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="font-mono font-bold text-neutral-800">
+                                Costo Estimado: ${f.estimatedCost.toLocaleString('es-MX')} MXN
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                                  f.approvedByClient
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-amber-600 text-white'
+                                }`}
+                              >
+                                {f.approvedByClient ? 'Autorizado x Cliente' : 'Esperando Autorización'}
+                              </span>
+                            </div>
+                            <p className="font-semibold text-neutral-900 mt-1">{f.description}</p>
+                            <span className="text-[10px] text-neutral-500 block mt-1">
+                              Reportó: {f.reportedBy} • {new Date(f.reportedAt || f.createdAt || Date.now()).toLocaleDateString('es-MX')}
+                            </span>
+                          </div>
+
+                          {!f.approvedByClient && (
+                            <div className="pt-2 border-t border-amber-200/60 flex justify-end">
+                              {canApprove ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    approveFinding(order.id, f.id, true);
+                                    showToast('Trabajo adicional autorizado y sumado al presupuesto.', 'success');
+                                  }}
+                                  className="px-3 py-1 bg-emerald-600 text-white rounded-lg font-bold text-[10px] hover:bg-emerald-700 transition cursor-pointer"
+                                >
+                                  Autorizar y Sumar al Presupuesto
+                                </button>
+                              ) : (
+                                <span className="text-[10px] font-bold text-amber-800 bg-amber-100/80 px-2.5 py-1 rounded-lg">
+                                  Pendiente de autorización (Recepción / Cliente)
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
       )}
@@ -220,31 +262,50 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
                     <th className="py-3 px-4">Mecánico Asignado</th>
                     <th className="py-3 px-4">Motivo de Reingreso</th>
                     <th className="py-3 px-4 text-center">Estatus</th>
+                    <th className="py-3 px-4 text-center">Acción</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
-                  {warrantyReentryOrders.map((order) => (
-                    <tr key={order.id} className="hover:bg-neutral-50/80 transition">
-                      <td className="py-3 px-4 font-mono font-bold text-rose-600">
-                        {order.orderNumber}
-                      </td>
-                      <td className="py-3 px-4 font-bold text-[#010101]">{order.customerName}</td>
-                      <td className="py-3 px-4 text-neutral-600">
-                        {order.motorcycleInfo?.brand || (order as any).motorcycleBrand || 'Moto'} {order.motorcycleInfo?.model || (order as any).motorcycleModel || ''}
-                      </td>
-                      <td className="py-3 px-4 text-neutral-700 font-semibold">
-                        {order.assignedMechanicName || 'Sin asignar'}
-                      </td>
-                      <td className="py-3 px-4 max-w-xs text-neutral-600 line-clamp-1">
-                        {order.notes || order.diagnosticNotes || 'Revisión por garantía de servicio previo'}
-                      </td>
-                      <td className="py-3 px-4 text-center">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 uppercase">
-                          Garantía 90 Días
-                        </span>
+                  {warrantyReentryOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-neutral-400">
+                        Sin reingresos por garantía registrados.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    warrantyReentryOrders.map((order) => (
+                      <tr key={order.id} className="hover:bg-neutral-50/80 transition">
+                        <td className="py-3 px-4 font-mono font-bold text-rose-600">
+                          {formatOrderFolio(order)}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-[#010101]">{order.customerName}</td>
+                        <td className="py-3 px-4 text-neutral-600">
+                          {order.motorcycleInfo?.brand || (order as any).motorcycleBrand || 'Moto'} {order.motorcycleInfo?.model || (order as any).motorcycleModel || ''}
+                        </td>
+                        <td className="py-3 px-4 text-neutral-700 font-semibold">
+                          {order.assignedMechanicName || 'Sin asignar'}
+                        </td>
+                        <td className="py-3 px-4 max-w-xs text-neutral-600 line-clamp-1">
+                          {order.notes || order.diagnosticNotes || 'Revisión por garantía de servicio previo'}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 uppercase">
+                            Garantía 90 Días
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <button
+                            type="button"
+                            onClick={() => onViewOrder(order)}
+                            className="p-1.5 bg-neutral-100 hover:bg-neutral-200 rounded-lg text-neutral-700 transition cursor-pointer"
+                            title="Ver Orden"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -270,7 +331,7 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
                 >
                   {orders.map((o) => (
                     <option key={o.id} value={o.id}>
-                      {o.orderNumber} - {o.customerName} ({o.motorcycleInfo?.brand || (o as any).motorcycleBrand || 'Moto'} {o.motorcycleInfo?.model || (o as any).motorcycleModel || ''})
+                      {formatOrderFolio(o)} - {o.customerName} ({o.motorcycleInfo?.brand || (o as any).motorcycleBrand || 'Moto'} {o.motorcycleInfo?.model || (o as any).motorcycleModel || ''})
                     </option>
                   ))}
                 </select>

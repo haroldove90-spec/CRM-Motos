@@ -47,6 +47,8 @@ export function settingsToRow(s: WorkshopSettings, sampleDataCleared: boolean): 
     profeco_default_penalty_percent: s.profecoDefaultPenaltyPercent ?? 15,
     profeco_default_test_radius_km: s.profecoDefaultTestRadiusKm ?? 5,
     profeco_default_cancellation_days: s.profecoDefaultCancellationDays ?? 5,
+    fixed_assets_value: Number(s.fixedAssetsValue ?? 0),
+    role_pin_hashes: s.rolePinHashes || {},
     sample_data_cleared: sampleDataCleared,
     updated_at: new Date().toISOString(),
   };
@@ -81,6 +83,8 @@ export function rowToSettings(
       profecoDefaultPenaltyPercent: Number(r.profeco_default_penalty_percent ?? current.profecoDefaultPenaltyPercent ?? 15),
       profecoDefaultTestRadiusKm: Number(r.profeco_default_test_radius_km ?? current.profecoDefaultTestRadiusKm ?? 5),
       profecoDefaultCancellationDays: Number(r.profeco_default_cancellation_days ?? current.profecoDefaultCancellationDays ?? 5),
+      fixedAssetsValue: r.fixed_assets_value != null ? Number(r.fixed_assets_value) : (current.fixedAssetsValue ?? 0),
+      rolePinHashes: r.role_pin_hashes && typeof r.role_pin_hashes === 'object' ? r.role_pin_hashes : (current.rolePinHashes || {}),
     },
   };
 }

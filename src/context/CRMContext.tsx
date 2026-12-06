@@ -92,8 +92,27 @@ import {
   brandControlRecordToRow,
   rowsToBrandControlData,
 } from '../lib/supabaseMappers';
+import { hashRolePin, verifyRolePin } from '../lib/security';
 
 export type SupabaseSyncStatus = 'idle' | 'syncing' | 'connected' | 'needs_schema' | 'error';
+
+export interface ToastNotification {
+  id: number;
+  message: string;
+  type: 'success' | 'error' | 'info';
+}
+
+export interface InventoryEntryPayload {
+  itemId: string;
+  quantity: number;
+  newCostPrice?: number;
+  supplierId?: string;
+  invoiceNumber?: string;
+  dueDate?: string;
+  createPayable?: boolean;
+  user?: string;
+  notes?: string;
+}
 
 interface CRMContextType {
   role: UserRole | null;
@@ -141,7 +160,8 @@ interface CRMContextType {
   updateInventoryItem: (id: string, updates: Partial<InventoryItem>) => void;
   deleteInventoryItem: (id: string) => void;
   deleteInventoryItemsBulk: (ids: string[]) => void;
-  adjustInventoryStock: (id: string, delta: number) => void;
+  adjustInventoryStock: (id: string, delta: number, meta?: { reason?: string; user?: string; recordKardex?: boolean }) => void;
+  registerInventoryEntry: (payload: InventoryEntryPayload) => { success: boolean; error?: string };
   importInventoryBulk: (
     items: Omit<InventoryItem, 'id'>[],
     mode?: 'upsert' | 'replace' | 'append'
@@ -171,7 +191,7 @@ interface CRMContextType {
   deleteSupplier: (id: string) => void;
   supplierInvoices: SupplierInvoice[];
   addSupplierInvoice: (invoice: Omit<SupplierInvoice, 'id'>) => SupplierInvoice;
-  registerSupplierPayment: (invoiceId: string, amount: number) => void;
+  registerSupplierPayment: (invoiceId: string, amount: number, paymentMethod?: 'efectivo' | 'tarjeta' | 'transferencia') => void;
 
   // Nómina Formal para Contadora
   payrollRecords: PayrollRecord[];
@@ -207,12 +227,25 @@ interface CRMContextType {
   updateBrandControlRecord: (brand: BrandControlKey, id: string, updates: any) => void;
   deleteBrandControlRecord: (brand: BrandControlKey, id: string) => void;
 
-  // Settings & Supabase
+  // Settings, Security PINs, Toasts & Supabase
   updateSettings: (updates: Partial<WorkshopSettings>) => void;
   supabaseStatus: SupabaseSyncStatus;
-  syncFromSupabase: () => Promise<{ success: boolean; message: string }>;
+  lastSyncedAt: string | null;
+  syncFromSupabase: (options?: { silent?: boolean }) => Promise<{ success: boolean; message: string }>;
   testSupabaseConnection: () => Promise<{ success: boolean; tablesReady?: boolean; message: string }>;
   clearSupabaseRecords: () => Promise<{ success: boolean; message: string }>;
+
+  // Role PIN Access Control (in-memory unlocked session, SHA-256 hashes in settings)
+  isRoleLocked: (targetRole: UserRole) => boolean;
+  hasRolePin: (targetRole: UserRole) => boolean;
+  unlockRole: (targetRole: UserRole, pin: string) => Promise<boolean>;
+  setRolePin: (targetRole: UserRole, newPin: string) => Promise<void>;
+  clearRolePin: (targetRole: UserRole) => void;
+
+  // Global In-App Toasts
+  toast: ToastNotification | null;
+  showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+  dismissToast: () => void;
 
   // KPIs
   kpis: KPIData;
@@ -313,6 +346,31 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseSyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastNotification | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  // Unlocked roles live in React memory only (never stored in localStorage)
+  const [unlockedRoles, setUnlockedRoles] = useState<Record<string, boolean>>({});
+  const lastLocalMutationRef = useRef<number>(0);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id: Date.now(), message, type });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   const [settings, setSettings] = useState<WorkshopSettings>(() => {
     const envCfg = getEnvSupabaseConfig();
@@ -561,6 +619,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncUpsertBg = useCallback(
     (table: string, rows: Record<string, unknown> | Record<string, unknown>[], onConflict?: string) => {
+      lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
       void supabaseUpsert(cfg, table, rows, onConflict);
@@ -570,6 +629,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncDeleteByIdBg = useCallback(
     (table: string, id: string) => {
+      lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
       void supabaseDeleteById(cfg, table, id);
@@ -579,6 +639,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncDeleteByIdsBg = useCallback(
     (table: string, ids: string[]) => {
+      lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
       void supabaseDeleteByIds(cfg, table, ids);
@@ -589,14 +650,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ============================================================================
   // SINCRONIZACIÓN E HIDRATACIÓN DESDE SUPABASE
   // ============================================================================
-  const syncFromSupabase = useCallback(async (): Promise<{ success: boolean; message: string }> => {
+  const syncFromSupabase = useCallback(async (options?: { silent?: boolean }): Promise<{ success: boolean; message: string }> => {
     const cfg = getActiveConfig();
     if (!cfg) {
       setSupabaseStatus('idle');
       return { success: false, message: 'No hay URL o llave de Supabase configuradas.' };
     }
 
-    setSupabaseStatus('syncing');
+    // Evitar sobrescribir cambios optimistas locales recién realizados durante polling silencioso
+    if (options?.silent && Date.now() - lastLocalMutationRef.current < 4500) {
+      return { success: true, message: 'Sincronización diferida por escritura local reciente.' };
+    }
+
+    if (!options?.silent) {
+      setSupabaseStatus('syncing');
+    }
 
     // 1. Consultar workshop_settings primero para verificar esquema y bandera sample_data_cleared
     const wsRes = await supabaseSelect<Record<string, any>>(cfg, 'workshop_settings', 'select=*&id=eq.default');
@@ -703,6 +771,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (bcRes.data) setBrandControlData(rowsToBrandControlData(filterSample(bcRes.data)));
 
     setSupabaseStatus('connected');
+    setLastSyncedAt(new Date().toISOString());
     return {
       success: true,
       message: 'Datos sincronizados correctamente desde Supabase.',
@@ -713,6 +782,99 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     void syncFromSupabase();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sincronización automática multi-dispositivo (polling cada 20s + al recuperar foco)
+  useEffect(() => {
+    if (supabaseStatus !== 'connected') return;
+    const intervalMs = Math.max(10, settings.autoSyncIntervalSeconds || 20) * 1000;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncFromSupabase({ silent: true });
+      }
+    }, intervalMs);
+
+    const handleFocus = () => {
+      void syncFromSupabase({ silent: true });
+    };
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [supabaseStatus, settings.autoSyncIntervalSeconds, syncFromSupabase]);
+
+  // Role PIN access control helpers
+  const hasRolePin = useCallback(
+    (targetRole: UserRole) => Boolean(settings.rolePinHashes?.[targetRole]),
+    [settings.rolePinHashes]
+  );
+
+  const isRoleLocked = useCallback(
+    (targetRole: UserRole) => {
+      if (targetRole === 'client') return false;
+      const hash = settings.rolePinHashes?.[targetRole];
+      if (!hash) return false;
+      return !unlockedRoles[targetRole];
+    },
+    [settings.rolePinHashes, unlockedRoles]
+  );
+
+  const unlockRole = useCallback(
+    async (targetRole: UserRole, pin: string): Promise<boolean> => {
+      const expectedHash = settingsRef.current.rolePinHashes?.[targetRole];
+      if (!expectedHash) {
+        setUnlockedRoles((prev) => ({ ...prev, [targetRole]: true }));
+        return true;
+      }
+      const ok = await verifyRolePin(pin, expectedHash);
+      if (ok) {
+        setUnlockedRoles((prev) => ({ ...prev, [targetRole]: true }));
+      }
+      return ok;
+    },
+    []
+  );
+
+  const setRolePin = useCallback(async (targetRole: UserRole, newPin: string): Promise<void> => {
+    const hashed = await hashRolePin(newPin);
+    setUnlockedRoles((prev) => ({ ...prev, [targetRole]: true }));
+    setSettings((prev) => {
+      const nextSettings: WorkshopSettings = {
+        ...prev,
+        rolePinHashes: {
+          ...(prev.rolePinHashes || {}),
+          [targetRole]: hashed,
+        },
+      };
+      settingsRef.current = nextSettings;
+      const cfg = resolveSupabaseConfig(nextSettings.supabaseUrl, nextSettings.supabaseAnonKey);
+      if (cfg) {
+        lastLocalMutationRef.current = Date.now();
+        void supabaseUpsert(cfg, 'workshop_settings', settingsToRow(nextSettings, sampleClearedRef.current), 'id');
+      }
+      return nextSettings;
+    });
+  }, []);
+
+  const clearRolePin = useCallback((targetRole: UserRole) => {
+    setSettings((prev) => {
+      const nextHashes = { ...(prev.rolePinHashes || {}) };
+      delete nextHashes[targetRole];
+      const nextSettings: WorkshopSettings = {
+        ...prev,
+        rolePinHashes: nextHashes,
+      };
+      settingsRef.current = nextSettings;
+      const cfg = resolveSupabaseConfig(nextSettings.supabaseUrl, nextSettings.supabaseAnonKey);
+      if (cfg) {
+        lastLocalMutationRef.current = Date.now();
+        void supabaseUpsert(cfg, 'workshop_settings', settingsToRow(nextSettings, sampleClearedRef.current), 'id');
+      }
+      return nextSettings;
+    });
   }, []);
 
   // Persistencia local en localStorage
@@ -1075,10 +1237,32 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         { key: 'road_test', label: 'Prueba de ruta dinámica en calle/pista', checked: false },
       ],
       washedAndCleaned: false,
+      notes: orderData.notes,
+      estimatedTotal: orderData.estimatedTotal ?? orderData.total ?? 0,
+      serviceType: orderData.serviceType || 'particular',
+      brandWarrantyFolio: orderData.brandWarrantyFolio,
+      isWarrantyReentry: Boolean(orderData.isWarrantyReentry),
+      promisedDeliveryDate: orderData.promisedDeliveryDate,
+      additionalFindings: orderData.additionalFindings || [],
     };
 
     setOrders((prev) => [newOrder, ...prev]);
     syncUpsertBg('service_orders', orderToRow(newOrder, false), 'id');
+
+    // Sincronizar kilometraje en la ficha de la motocicleta si aumentó
+    if (newOrder.motorcycleId && newOrder.checkIn?.mileage) {
+      setMotorcycles((prev) =>
+        prev.map((m) => {
+          if (m.id !== newOrder.motorcycleId) return m;
+          const nextMileage = Math.max(m.currentMileage || 0, newOrder.checkIn.mileage);
+          if (nextMileage === m.currentMileage) return m;
+          const updatedMoto = { ...m, currentMileage: nextMileage, lastServiceDate: now.split('T')[0] };
+          syncUpsertBg('motorcycles', motorcycleToRow(updatedMoto, false), 'id');
+          return updatedMoto;
+        })
+      );
+    }
+
     return newOrder;
   };
 
@@ -1194,8 +1378,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const invItem = inventory.find(
       (inv) =>
-        (targetItem.partNumber && inv.partNumber === targetItem.partNumber) ||
-        inv.name.toLowerCase() === targetItem.description.toLowerCase()
+        (targetItem.inventoryItemId && inv.id === targetItem.inventoryItemId) ||
+        (targetItem.partNumber && inv.partNumber.trim().toLowerCase() === targetItem.partNumber.trim().toLowerCase()) ||
+        inv.name.trim().toLowerCase() === targetItem.description.trim().toLowerCase()
     );
 
     if (!invItem) {
@@ -1221,21 +1406,38 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
+    const previousStock = invItem.stock;
+    const newStock = previousStock - targetItem.quantity;
+
     setInventory((prev) =>
       prev.map((inv) => {
         if (inv.id !== invItem.id) return inv;
-        const updated = { ...inv, stock: inv.stock - targetItem.quantity };
+        const updated = { ...inv, stock: newStock, updatedAt: new Date().toISOString() };
         syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
         return updated;
       })
     );
+
+    // Registrar salida en Kardex de Almacén automáticamente
+    recordInventoryMovement({
+      itemId: invItem.id,
+      partNumber: invItem.partNumber,
+      itemName: invItem.name,
+      type: 'salida_taller',
+      quantity: targetItem.quantity,
+      previousStock,
+      newStock,
+      reference: targetOrder.orderNumber ? `OS-${targetOrder.orderNumber}` : targetOrder.id,
+      cost: invItem.costPrice,
+      user: 'Almacén / Taller',
+    });
 
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
         const updated: ServiceOrder = {
           ...o,
-          items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true } : i)),
+          items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true, inventoryItemId: invItem.id } : i)),
           updatedAt: new Date().toISOString(),
         };
         syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
@@ -1301,6 +1503,28 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: new Date().toISOString(),
         };
         syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
+    );
+
+    // Sincronizar cobro de orden de servicio con el Corte de Caja abierto
+    setCashCuts((prev) =>
+      prev.map((c) => {
+        if (c.status !== 'abierta') return c;
+        let updated: CashCut = c;
+        if (paymentData.method === 'efectivo') {
+          const nextCashSales = c.totalCashSales + paymentData.amount;
+          updated = {
+            ...c,
+            totalCashSales: nextCashSales,
+            expectedCashInDrawer: c.initialCash + nextCashSales - c.totalCashExpenses,
+          };
+        } else if (paymentData.method === 'tarjeta') {
+          updated = { ...c, totalCardSales: c.totalCardSales + paymentData.amount };
+        } else if (paymentData.method === 'transferencia') {
+          updated = { ...c, totalTransferSales: c.totalTransferSales + paymentData.amount };
+        }
+        syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
         return updated;
       })
     );
@@ -1397,15 +1621,111 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncDeleteByIdsBg('inventory', ids);
   };
 
-  const adjustInventoryStock = (id: string, delta: number) => {
+  const adjustInventoryStock = (
+    id: string,
+    delta: number,
+    meta?: { reason?: string; user?: string; recordKardex?: boolean }
+  ) => {
+    const existing = inventory.find((it) => it.id === id);
+    if (!existing) return;
+    const previousStock = existing.stock;
+    const newStock = Math.max(0, previousStock + delta);
+
     setInventory((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const updated = { ...item, stock: Math.max(0, item.stock + delta) };
+        const updated = { ...item, stock: newStock, updatedAt: new Date().toISOString() };
         syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
         return updated;
       })
     );
+
+    if (meta?.recordKardex) {
+      recordInventoryMovement({
+        itemId: existing.id,
+        partNumber: existing.partNumber,
+        itemName: existing.name,
+        type: delta >= 0 ? 'entrada_compra' : 'ajuste_conteo',
+        quantity: Math.abs(delta),
+        previousStock,
+        newStock,
+        reference: meta.reason || 'Ajuste Manual Almacén',
+        cost: existing.costPrice,
+        user: meta.user || 'Almacén',
+      });
+    }
+  };
+
+  const registerInventoryEntry = (payload: InventoryEntryPayload): { success: boolean; error?: string } => {
+    const existing = inventory.find((it) => it.id === payload.itemId);
+    if (!existing) return { success: false, error: 'Artículo no encontrado en inventario.' };
+    if (!payload.quantity || payload.quantity <= 0) {
+      return { success: false, error: 'La cantidad debe ser mayor a 0.' };
+    }
+
+    const previousStock = existing.stock;
+    const newStock = previousStock + payload.quantity;
+    const effectiveCost = payload.newCostPrice != null && payload.newCostPrice > 0 ? payload.newCostPrice : existing.costPrice;
+
+    setInventory((prev) =>
+      prev.map((item) => {
+        if (item.id !== existing.id) return item;
+        const updated = {
+          ...item,
+          stock: newStock,
+          costPrice: effectiveCost,
+          updatedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
+        return updated;
+      })
+    );
+
+    recordInventoryMovement({
+      itemId: existing.id,
+      partNumber: existing.partNumber,
+      itemName: existing.name,
+      type: 'entrada_compra',
+      quantity: payload.quantity,
+      previousStock,
+      newStock,
+      reference: payload.invoiceNumber ? `Fac ${payload.invoiceNumber}` : 'Entrada Almacén',
+      cost: effectiveCost,
+      user: payload.user || 'Almacén',
+    });
+
+    if (payload.createPayable && payload.supplierId) {
+      const supplier = suppliers.find((s) => s.id === payload.supplierId);
+      const totalAmount = Number((effectiveCost * payload.quantity).toFixed(2));
+      if (supplier && totalAmount > 0) {
+        const today = new Date().toISOString().split('T')[0];
+        const dueDate =
+          payload.dueDate ||
+          new Date(Date.now() + (supplier.creditDays || 15) * 86400000).toISOString().split('T')[0];
+        addSupplierInvoice({
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          invoiceNumber: payload.invoiceNumber || `ENT-${Date.now().toString().slice(-4)}`,
+          date: today,
+          dueDate,
+          totalAmount,
+          paidAmount: 0,
+          pendingAmount: totalAmount,
+          status: 'pendiente',
+          items: [
+            {
+              description: `${existing.partNumber} - ${existing.name}`,
+              quantity: payload.quantity,
+              unitCost: effectiveCost,
+              total: totalAmount,
+            },
+          ],
+          notes: payload.notes || 'Generada automáticamente desde Entrada de Almacén',
+        });
+      }
+    }
+
+    return { success: true };
   };
 
   const clearInventory = () => {
@@ -1687,15 +2007,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        const newEstimatedTotal = updatedItems
-          .filter((i) => i.approvedByClient)
-          .reduce((sum, i) => sum + i.totalPrice, 0);
+        const { subtotal, tax, total } = recalculateOrderTotals(
+          updatedItems,
+          o.deposit,
+          settingsRef.current.taxPercentage
+        );
 
         const updated: ServiceOrder = {
           ...o,
           additionalFindings: updatedFindings,
           items: updatedItems,
-          estimatedTotal: newEstimatedTotal,
+          subtotal,
+          tax,
+          total,
+          estimatedTotal: total,
           updatedAt: new Date().toISOString(),
         };
         syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
@@ -1710,10 +2035,28 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addExpense = (expense: Omit<Expense, 'id'>): Expense => {
     const newExpense: Expense = {
       ...expense,
-      id: `exp-${Date.now()}`,
+      id: `exp-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
     };
     setExpenses((prev) => [newExpense, ...prev]);
     syncUpsertBg('expenses', expenseToRow(newExpense, false), 'id');
+
+    // Si el egreso se paga en efectivo, descontarlo automáticamente del arqueo de caja abierto
+    if (newExpense.paymentMethod === 'efectivo') {
+      setCashCuts((prev) =>
+        prev.map((c) => {
+          if (c.status !== 'abierta') return c;
+          const nextExpenses = c.totalCashExpenses + newExpense.amount;
+          const updated: CashCut = {
+            ...c,
+            totalCashExpenses: nextExpenses,
+            expectedCashInDrawer: c.initialCash + c.totalCashSales - nextExpenses,
+          };
+          syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+          return updated;
+        })
+      );
+    }
+
     return newExpense;
   };
 
@@ -1767,7 +2110,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newInvoice;
   };
 
-  const registerSupplierPayment = (invoiceId: string, amount: number) => {
+  const registerSupplierPayment = (
+    invoiceId: string,
+    amount: number,
+    paymentMethod: 'efectivo' | 'tarjeta' | 'transferencia' = 'transferencia'
+  ) => {
+    const targetInv = supplierInvoices.find((inv) => inv.id === invoiceId);
+    if (!targetInv || amount <= 0) return;
+
     setSupplierInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== invoiceId) return inv;
@@ -1794,6 +2144,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updatedInv;
       })
     );
+
+    // Registrar automáticamente el pago a proveedor en Gastos/Finanzas (y Caja si fue efectivo)
+    addExpense({
+      date: new Date().toISOString().split('T')[0],
+      concept: `Pago a proveedor: ${targetInv.supplierName} (Fac. ${targetInv.invoiceNumber})`,
+      category: 'proveedores',
+      amount,
+      paymentMethod,
+      invoiceNumber: targetInv.invoiceNumber,
+      taxDeductible: true,
+      notes: 'Sincronizado automáticamente desde Cuentas por Pagar',
+      registeredBy: 'Administración',
+    });
   };
 
   const addPayrollRecord = (record: Omit<PayrollRecord, 'id'>): PayrollRecord => {
@@ -1803,10 +2166,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setPayrollRecords((prev) => [newRecord, ...prev]);
     syncUpsertBg('payroll_records', payrollToRow(newRecord, false), 'id');
+
+    // Si la nómina se registra como pagada, sincronizar automáticamente como gasto en Finanzas
+    if (newRecord.status === 'pagado' && newRecord.netPay > 0) {
+      addExpense({
+        date: (newRecord.paidAt || new Date().toISOString()).split('T')[0],
+        concept: `Nómina ${newRecord.period} - ${newRecord.staffName}`,
+        category: 'nomina_imss',
+        amount: newRecord.netPay,
+        paymentMethod: newRecord.paymentMethod || 'transferencia',
+        taxDeductible: true,
+        notes: `Sueldo base $${newRecord.baseSalary} + Comisiones $${newRecord.commissionsEarned}`,
+        registeredBy: 'Nómina',
+      });
+    }
+
     return newRecord;
   };
 
   const updatePayrollRecord = (id: string, updates: Partial<PayrollRecord>) => {
+    const existing = payrollRecords.find((p) => p.id === id);
     setPayrollRecords((prev) =>
       prev.map((p) => {
         if (p.id !== id) return p;
@@ -1815,6 +2194,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    if (existing && existing.status !== 'pagado' && updates.status === 'pagado') {
+      const netPay = updates.netPay ?? existing.netPay;
+      if (netPay > 0) {
+        addExpense({
+          date: (updates.paidAt || new Date().toISOString()).split('T')[0],
+          concept: `Nómina ${updates.period || existing.period} - ${existing.staffName}`,
+          category: 'nomina_imss',
+          amount: netPay,
+          paymentMethod: updates.paymentMethod || existing.paymentMethod || 'transferencia',
+          taxDeductible: true,
+          notes: 'Sincronizado al marcar nómina como pagada',
+          registeredBy: 'Nómina',
+        });
+      }
+    }
   };
 
   const openCashCut = (initialCash: number, date?: string): CashCut => {
@@ -2191,6 +2586,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteInventoryItem,
         deleteInventoryItemsBulk,
         adjustInventoryStock,
+        registerInventoryEntry,
         importInventoryBulk,
         clearInventory,
         addStaff,
@@ -2232,9 +2628,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteBrandControlRecord,
         updateSettings,
         supabaseStatus,
+        lastSyncedAt,
         syncFromSupabase,
         testSupabaseConnection,
         clearSupabaseRecords,
+        isRoleLocked,
+        hasRolePin,
+        unlockRole,
+        setRolePin,
+        clearRolePin,
+        toast,
+        showToast,
+        dismissToast,
         kpis,
       }}
     >

@@ -11,7 +11,7 @@ interface ProfecoContractPDFModalProps {
 }
 
 export const ProfecoContractPDFModal: React.FC<ProfecoContractPDFModalProps> = ({ contract, onClose }) => {
-  const { settings } = useCRM();
+  const { settings, showToast } = useCRM();
   const printRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<number>(0.95);
@@ -47,7 +47,7 @@ export const ProfecoContractPDFModal: React.FC<ProfecoContractPDFModalProps> = (
       pdf.save(`Contrato_PROFECO_${contract.contractNumber.replace(/\s+/g, '_')}_${contract.customerName.replace(/\s+/g, '_')}.pdf`);
     } catch (err) {
       console.error('Error generating PDF:', err);
-      alert('Hubo un error al generar el archivo PDF. Se abrirá la vista de impresión para guardar como PDF.');
+      showToast('No se pudo generar el archivo PDF. Abriendo vista de impresión...', 'info');
       window.print();
     } finally {
       setIsExporting(false);

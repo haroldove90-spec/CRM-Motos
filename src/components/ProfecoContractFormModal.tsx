@@ -1,23 +1,25 @@
-import React, { useState, useRef } from 'react';
-import { ProfecoContract, ServiceOrder } from '../types/crm';
+import React, { useState, useRef, useEffect } from 'react';
+import { ProfecoContract } from '../types/crm';
 import { useCRM } from '../context/CRMContext';
-import { X, ShieldCheck, Sparkles, FileText, Check, PenTool, RotateCcw } from 'lucide-react';
+import { X, ShieldCheck, Sparkles, Check, PenTool, RotateCcw } from 'lucide-react';
 
 interface ProfecoContractFormModalProps {
   existingContract?: ProfecoContract | null;
+  initialOrderId?: string;
   onClose: () => void;
   onSaved: (contract: ProfecoContract) => void;
 }
 
 export const ProfecoContractFormModal: React.FC<ProfecoContractFormModalProps> = ({
   existingContract,
+  initialOrderId,
   onClose,
   onSaved,
 }) => {
-  const { settings, orders, addProfecoContract, updateProfecoContract } = useCRM();
+  const { settings, orders, addProfecoContract, updateProfecoContract, showToast } = useCRM();
 
   // Selected order for pre-filling
-  const [selectedOrderId, setSelectedOrderId] = useState<string>(existingContract?.orderId || '');
+  const [selectedOrderId, setSelectedOrderId] = useState<string>(existingContract?.orderId || initialOrderId || '');
 
   // Form state initialized with existing contract or defaults from settings
   const [date, setDate] = useState<string>(
@@ -134,32 +136,55 @@ export const ProfecoContractFormModal: React.FC<ProfecoContractFormModalProps> =
     }
   };
 
-  // Canvas signature helpers
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Auto-populate on mount when launched from Check-in with initialOrderId
+  useEffect(() => {
+    if (!existingContract && initialOrderId) {
+      handleSelectOrder(initialOrderId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOrderId]);
+
+  // Pointer/Touch + Mouse signature helpers
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
     setIsDrawing(true);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
+    const pt = getCanvasPoint(e);
     ctx.beginPath();
-    ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+    ctx.moveTo(pt.x, pt.y);
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isDrawing) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
-    ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+    const pt = getCanvasPoint(e);
+    ctx.lineTo(pt.x, pt.y);
     ctx.strokeStyle = '#010101';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
     ctx.stroke();
   };
 
-  const handleMouseUp = () => {
+  const handlePointerUp = () => {
+    if (!isDrawing) return;
     setIsDrawing(false);
     const canvas = canvasRef.current;
     if (canvas) {
@@ -185,7 +210,7 @@ export const ProfecoContractFormModal: React.FC<ProfecoContractFormModalProps> =
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName.trim() || !customerPhone.trim()) {
-      alert('Por favor indica el nombre y teléfono del cliente.');
+      showToast('Por favor indica el nombre y teléfono del cliente.', 'error');
       return;
     }
 
@@ -642,10 +667,11 @@ export const ProfecoContractFormModal: React.FC<ProfecoContractFormModalProps> =
                   ref={canvasRef}
                   width={400}
                   height={100}
-                  onMouseDown={handleMouseDown}
-                  onMouseMove={handleMouseMove}
-                  onMouseUp={handleMouseUp}
-                  className="w-full max-w-[400px] h-[100px] border border-dashed border-neutral-300 rounded cursor-crosshair bg-white"
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                  className="w-full max-w-[400px] h-[100px] border border-dashed border-neutral-300 rounded cursor-crosshair bg-white touch-none"
                 />
               )}
               <span className="text-[10px] text-neutral-400 mt-1">Dibuja la firma del cliente arriba con el ratón o dedo</span>

@@ -19,9 +19,11 @@ import {
 export const BrandWarrantiesTab: React.FC = () => {
   const {
     brandWarranties,
+    brandControlData,
     addBrandWarranty,
     updateBrandWarranty,
     orders,
+    showToast,
   } = useCRM();
 
   const [brandFilter, setBrandFilter] = useState<string>('all');
@@ -98,6 +100,7 @@ export const BrandWarrantiesTab: React.FC = () => {
       notes: newNotes.trim() || undefined,
     });
 
+    showToast(`Reclamo ${newExternalFolio.trim()} de ${newBrand} registrado.`, 'success');
     setNewExternalFolio('');
     setNewClientName('');
     setNewClientPhone('');
@@ -114,13 +117,40 @@ export const BrandWarrantiesTab: React.FC = () => {
     return w.brand === brandFilter;
   });
 
-  const totalWarrantiesPending = brandWarranties
-    .filter((w) => w.paymentStatus !== 'cobrada')
-    .reduce((acc, w) => acc + w.totalToRecover, 0);
+  // Live sync summary from Control de Marcas (6 official brands)
+  const brandControlSummary = [
+    { key: 'vento' as const, name: 'Vento', records: brandControlData.vento || [] },
+    { key: 'dinamo' as const, name: 'Dinamo', records: brandControlData.dinamo || [] },
+    { key: 'mb' as const, name: 'MB', records: brandControlData.mb || [] },
+    { key: 'bds' as const, name: 'BDS', records: brandControlData.bds || [] },
+    { key: 'veloci' as const, name: 'Veloci', records: brandControlData.veloci || [] },
+    { key: 'carabela' as const, name: 'Carabela', records: brandControlData.carabela || [] },
+  ].map((b) => {
+    const units = b.records.length;
+    const billedCount = b.records.filter((r: any) => r.facturado === 'SI' || r.facturado === 'X').length;
+    const paidCount = b.records.filter((r: any) => r.cobrado === 'SI' || r.pagado === 'SI').length;
+    const pendingAmount = b.records
+      .filter((r: any) => r.cobrado !== 'SI' && r.pagado !== 'SI')
+      .reduce((acc: number, r: any) => acc + Number(r.cantidad || 0), 0);
+    const collectedAmount = b.records
+      .filter((r: any) => r.cobrado === 'SI' || r.pagado === 'SI')
+      .reduce((acc: number, r: any) => acc + Number(r.cantidad || 0), 0);
+    return { ...b, units, billedCount, paidCount, pendingAmount, collectedAmount };
+  });
 
-  const totalWarrantiesCollected = brandWarranties
-    .filter((w) => w.paymentStatus === 'cobrada')
-    .reduce((acc, w) => acc + w.totalToRecover, 0);
+  const brandControlTotalPending = brandControlSummary.reduce((acc, b) => acc + b.pendingAmount, 0);
+  const brandControlTotalCollected = brandControlSummary.reduce((acc, b) => acc + b.collectedAmount, 0);
+  const brandControlTotalUnits = brandControlSummary.reduce((acc, b) => acc + b.units, 0);
+
+  const totalWarrantiesPending =
+    brandWarranties
+      .filter((w) => w.paymentStatus !== 'cobrada')
+      .reduce((acc, w) => acc + w.totalToRecover, 0) + brandControlTotalPending;
+
+  const totalWarrantiesCollected =
+    brandWarranties
+      .filter((w) => w.paymentStatus === 'cobrada')
+      .reduce((acc, w) => acc + w.totalToRecover, 0) + brandControlTotalCollected;
 
   return (
     <div className="space-y-6">
@@ -171,12 +201,57 @@ export const BrandWarrantiesTab: React.FC = () => {
 
         <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
           <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider block mb-1">
-            Marcas con Convenio
+            Marcas Oficiales Sincronizadas
           </span>
-          <p className="text-2xl font-black text-[#010101] font-mono">
-            Vento, Dinamo, Italika, Bajaj
+          <p className="text-base font-black text-[#010101] font-mono">
+            Vento • Dinamo • MB • BDS • Veloci • Carabela
           </p>
-          <span className="text-[10px] text-neutral-400">Centros de servicio autorizado</span>
+          <span className="text-[10px] text-neutral-400">
+            {brandControlTotalUnits} unidades sincronizadas desde Control de Marcas
+          </span>
+        </div>
+      </div>
+
+      {/* Sincronización en Vivo con Módulo Control de Marcas (6 Marcas Oficiales) */}
+      <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-hidden">
+        <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Tag className="w-4 h-4 text-[#DD040F]" />
+            <h3 className="font-extrabold text-sm text-[#010101]">
+              Sincronización en Vivo — Control de Marcas Oficiales (6 Marcas)
+            </h3>
+          </div>
+          <span className="text-xs text-neutral-500">{brandControlTotalUnits} unidades totales</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-neutral-50 text-neutral-500 font-bold uppercase text-[10px] tracking-wider border-b border-neutral-200">
+              <tr>
+                <th className="py-3 px-4">Marca Oficial</th>
+                <th className="py-3 px-4 text-center">Unidades Registradas</th>
+                <th className="py-3 px-4 text-center">Facturadas</th>
+                <th className="py-3 px-4 text-center">Cobradas / Pagadas</th>
+                <th className="py-3 px-4 text-right">Por Cobrar ($)</th>
+                <th className="py-3 px-4 text-right">Cobrado ($)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {brandControlSummary.map((b) => (
+                <tr key={b.key} className="hover:bg-neutral-50/80 transition">
+                  <td className="py-2.5 px-4 font-black text-[#010101]">{b.name}</td>
+                  <td className="py-2.5 px-4 text-center font-mono font-bold">{b.units}</td>
+                  <td className="py-2.5 px-4 text-center font-mono text-blue-700 font-bold">{b.billedCount}</td>
+                  <td className="py-2.5 px-4 text-center font-mono text-emerald-700 font-bold">{b.paidCount}</td>
+                  <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
+                    ${b.pendingAmount.toLocaleString('es-MX')}
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
+                    ${b.collectedAmount.toLocaleString('es-MX')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -252,8 +327,13 @@ export const BrandWarrantiesTab: React.FC = () => {
               <option value="all">Todas las marcas</option>
               <option value="Vento">Vento</option>
               <option value="Dinamo">Dinamo</option>
+              <option value="MB">MB</option>
+              <option value="BDS">BDS</option>
+              <option value="Veloci">Veloci</option>
+              <option value="Carabela">Carabela</option>
               <option value="Italika">Italika</option>
               <option value="Bajaj">Bajaj</option>
+              <option value="Honda">Honda</option>
               <option value="Yamaha">Yamaha</option>
             </select>
           </div>
@@ -329,8 +409,9 @@ export const BrandWarrantiesTab: React.FC = () => {
                             paymentStatus: 'cobrada',
                             brandPaidDate: new Date().toISOString().split('T')[0],
                           });
+                          showToast(`Garantía ${w.externalBrandFolio} marcada como cobrada (reflejada en Finanzas).`, 'success');
                         }}
-                        className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[10px] font-bold hover:bg-emerald-700 transition"
+                        className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[10px] font-bold hover:bg-emerald-700 transition cursor-pointer"
                       >
                         Marcar Cobrada
                       </button>
@@ -362,6 +443,10 @@ export const BrandWarrantiesTab: React.FC = () => {
                   >
                     <option value="Vento">Vento</option>
                     <option value="Dinamo">Dinamo</option>
+                    <option value="MB">MB</option>
+                    <option value="BDS">BDS</option>
+                    <option value="Veloci">Veloci</option>
+                    <option value="Carabela">Carabela</option>
                     <option value="Italika">Italika</option>
                     <option value="Bajaj">Bajaj</option>
                     <option value="Honda">Honda</option>

@@ -24,6 +24,7 @@ import { KanbanBoard } from '../../components/KanbanBoard';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
 import { EditOrderModal } from '../../components/EditOrderModal';
 import { AdditionalFindingsAndReentriesTab } from './AdditionalFindingsAndReentriesTab';
+import { getOrderBalance } from '../../lib/security';
 
 interface MechanicViewProps {
   activeModule?: string;
@@ -42,12 +43,14 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
     addItemToOrder,
     deleteServiceOrder,
     updateOrderStatus,
+    showToast,
   } = useCRM();
   const mechanics = staff.filter((s) => s.role === 'mechanic');
   const [selectedMechanicId, setSelectedMechanicId] = useState<string>(mechanics[0]?.id || '');
   const [selectedOrder, setSelectedOrder] = useState<ServiceOrder | null>(null);
   const [pdfOrder, setPdfOrder] = useState<ServiceOrder | null>(null);
   const [editOrder, setEditOrder] = useState<ServiceOrder | null>(null);
+  const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<ServiceOrder | null>(null);
   const [subTab, setSubTab] = useState<string>(activeModule);
 
   // Horizontal table controls for assigned jobs
@@ -95,6 +98,14 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
   const [reqCustomDesc, setReqCustomDesc] = useState<string>('');
   const [reqQty, setReqQty] = useState<number>(1);
 
+  useEffect(() => {
+    if (assignedOrders.length > 0 && !assignedOrders.some((o) => o.id === reqOrderId)) {
+      setReqOrderId(assignedOrders[0].id);
+    } else if (assignedOrders.length === 0 && reqOrderId) {
+      setReqOrderId('');
+    }
+  }, [assignedOrders, reqOrderId]);
+
   // Live timer tick
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -112,22 +123,23 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
   const handleSendPartRequest = (e: React.FormEvent) => {
     e.preventDefault();
     if (!reqOrderId) {
-      alert('Selecciona una orden de trabajo');
+      showToast('Selecciona una orden de trabajo.', 'error');
       return;
     }
     const invItem = inventory.find((i) => i.id === reqInvId);
-    const desc = invItem ? invItem.name : reqCustomDesc;
+    const desc = invItem ? invItem.name : reqCustomDesc.trim();
     const partNum = invItem ? invItem.partNumber : undefined;
     const price = invItem ? invItem.salePrice : 0;
 
     if (!desc) {
-      alert('Ingresa la refacción solicitada');
+      showToast('Selecciona o ingresa la refacción solicitada.', 'error');
       return;
     }
 
     addItemToOrder(reqOrderId, {
       description: desc,
       type: 'repuesto',
+      inventoryItemId: invItem?.id,
       partNumber: partNum,
       quantity: Number(reqQty),
       unitPrice: price,
@@ -136,10 +148,16 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       isDispensed: false,
     });
 
+    if (invItem && invItem.stock < Number(reqQty)) {
+      updateOrderStatus(reqOrderId, 'esperando_refaccion');
+      showToast('Solicitud enviada. Stock insuficiente en almacén: orden marcada como Esperando Refacción.', 'info');
+    } else {
+      showToast('Solicitud enviada al almacén con éxito.', 'success');
+    }
+
     setReqCustomDesc('');
     setReqInvId('');
     setReqQty(1);
-    alert('¡Solicitud enviada al almacén con éxito!');
   };
 
   return (
@@ -177,6 +195,13 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
           </span>
         </div>
       </div>
+
+      {mechanics.length === 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>No hay mecánicos registrados en Personal. Mostrando todas las órdenes activas del taller.</span>
+        </div>
+      )}
 
       {/* SUBTAB 1: TRABAJOS ASIGNADOS (HISTORIAL / REGISTROS EN FORMATO HORIZONTAL) */}
       {subTab === 'my_jobs' && (
@@ -285,8 +310,7 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
                       </tr>
                     ) : (
                       filteredJobs.map((order) => {
-                        const paid = (order.deposit || 0) + (order.payments || []).reduce((sum, p) => sum + p.amount, 0);
-                        const pendingBalance = Math.max(0, order.total - paid);
+                        const pendingBalance = getOrderBalance(order);
                         const liveSeconds =
                           (order.totalWorkedSeconds || 0) +
                           (order.isTimerRunning && order.timerStartedAt
@@ -381,7 +405,13 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
                               <div className="inline-flex items-center gap-1.5 bg-neutral-50 border border-neutral-200 px-2 py-1 rounded-xl">
                                 <button
                                   type="button"
-                                  onClick={() => toggleOrderTimer(order.id, activeMechanic.id, activeMechanic.fullName)}
+                                  onClick={() =>
+                                    toggleOrderTimer(
+                                      order.id,
+                                      activeMechanic?.id || 'mech-default',
+                                      activeMechanic?.fullName || 'Técnico'
+                                    )
+                                  }
                                   className={`p-1 rounded-md transition cursor-pointer ${
                                     order.isTimerRunning
                                       ? 'bg-rose-600 text-white animate-pulse'
@@ -434,11 +464,7 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (confirm(`¿Eliminar la orden ${order.id}?`)) {
-                                      deleteServiceOrder(order.id);
-                                    }
-                                  }}
+                                  onClick={() => setConfirmDeleteOrder(order)}
                                   className="p-1.5 hover:bg-rose-50 rounded-lg text-rose-600 cursor-pointer"
                                   title="Eliminar Orden"
                                 >
@@ -573,11 +599,7 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`¿Confirmas eliminar la orden ${order.id} de ${order.customerName}?`)) {
-                            deleteServiceOrder(order.id);
-                          }
-                        }}
+                        onClick={() => setConfirmDeleteOrder(order)}
                         className="p-1.5 rounded-xl bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] text-xs transition cursor-pointer"
                         title="Eliminar orden"
                       >
@@ -728,6 +750,8 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       {subTab === 'findings' && (
         <AdditionalFindingsAndReentriesTab
           mode="findings"
+          mechanicName={activeMechanic?.fullName}
+          canApprove={false}
           onViewOrder={(order) => setSelectedOrder(order)}
         />
       )}
@@ -736,6 +760,8 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       {subTab === 'reentries' && (
         <AdditionalFindingsAndReentriesTab
           mode="reentries"
+          mechanicName={activeMechanic?.fullName}
+          canApprove={false}
           onViewOrder={(order) => setSelectedOrder(order)}
         />
       )}
@@ -755,6 +781,42 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       {/* Edit Order Modal */}
       {editOrder && (
         <EditOrderModal order={editOrder} onClose={() => setEditOrder(null)} />
+      )}
+
+      {/* Inline Delete Confirmation Modal */}
+      {confirmDeleteOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white">
+              <h3 className="font-black text-sm">Confirmar Eliminación</h3>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar la orden <strong className="font-mono text-[#010101]">{confirmDeleteOrder.id}</strong> de <strong>{confirmDeleteOrder.customerName}</strong>? Esta acción no se puede deshacer.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOrder(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteServiceOrder(confirmDeleteOrder.id);
+                    showToast(`Orden ${confirmDeleteOrder.id} eliminada.`, 'info');
+                    setConfirmDeleteOrder(null);
+                  }}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

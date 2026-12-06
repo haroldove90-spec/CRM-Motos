@@ -119,6 +119,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
     addBrandControlRecord,
     updateBrandControlRecord,
     deleteBrandControlRecord,
+    showToast,
   } = useCRM();
 
   const [activeBrand, setActiveBrand] = useState<BrandControlKey>(() => {
@@ -147,6 +148,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [viewRecord, setViewRecord] = useState<any | null>(null);
   const [editRecord, setEditRecord] = useState<any | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Form State
   const [formData, setFormData] = useState<any>({});
@@ -271,6 +273,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
   const handleSaveAdd = (e: React.FormEvent) => {
     e.preventDefault();
     addBrandControlRecord(activeBrand, formData);
+    showToast(`Registro guardado en ${currentBrandConfig.name}.`, 'success');
     setShowAddModal(false);
   };
 
@@ -278,13 +281,12 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
     e.preventDefault();
     if (!editRecord) return;
     updateBrandControlRecord(activeBrand, editRecord.id, formData);
+    showToast(`Registro de ${currentBrandConfig.name} actualizado.`, 'success');
     setEditRecord(null);
   };
 
   const handleDelete = (id: string) => {
-    if (confirm('¿Estás seguro de eliminar este registro del historial de la marca?')) {
-      deleteBrandControlRecord(activeBrand, id);
-    }
+    setConfirmDeleteId(id);
   };
 
   // EXCEL EXPORT (matching exactly the user images)
@@ -379,6 +381,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
       wb,
       `Control_Marcas_${activeBrand.toUpperCase()}_${new Date().toISOString().split('T')[0]}.xlsx`
     );
+    showToast(`Archivo Excel de ${currentBrandConfig.name} exportado.`, 'success');
   };
 
   return (
@@ -1767,6 +1770,42 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                   className="px-4 py-2 bg-neutral-900 text-white rounded-xl font-bold cursor-pointer hover:bg-neutral-800"
                 >
                   Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CONFIRMAR ELIMINACIÓN */}
+      {confirmDeleteId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white">
+              <h3 className="font-black text-sm">Eliminar Registro de {currentBrandConfig.name}</h3>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar este registro del historial de <strong>{currentBrandConfig.name}</strong>? Esta acción se sincronizará en la base de datos.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteBrandControlRecord(activeBrand, confirmDeleteId);
+                    showToast(`Registro eliminado de ${currentBrandConfig.name}.`, 'info');
+                    setConfirmDeleteId(null);
+                  }}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
                 </button>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import {
   ShoppingCart,
@@ -7,38 +7,43 @@ import {
   Trash2,
   Printer,
   Receipt,
-  CreditCard,
-  Building,
-  CheckCircle2,
   AlertCircle,
-  Clock,
   Lock,
   Unlock,
   Package,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 
 export const CounterPOSAndCashCutTab: React.FC = () => {
   const {
     inventory,
-    counterSales,
+    staff,
     createCounterSale,
     cashCuts,
     openCashCut,
     closeCashCut,
     settings,
+    showToast,
   } = useCRM();
 
   const [activeSubTab, setActiveSubTab] = useState<'pos' | 'cash_cut'>('pos');
 
   // --- POS STATE ---
   const [cart, setCart] = useState<{ inventoryItemId: string; partNumber: string; description: string; quantity: number; unitPrice: number; total: number }[]>([]);
-  const [selectedInventoryId, setSelectedInventoryId] = useState<string>(inventory[0]?.id || '');
+  const [selectedInventoryId, setSelectedInventoryId] = useState<string>(
+    inventory.find((i) => i.stock > 0)?.id || inventory[0]?.id || ''
+  );
   const [itemQuantity, setItemQuantity] = useState<number>(1);
   const [customerName, setCustomerName] = useState('Venta General / Mostrador');
   const [customerPhone, setCustomerPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'efectivo' | 'tarjeta' | 'transferencia'>('efectivo');
+
+  useEffect(() => {
+    if (!selectedInventoryId || !inventory.some((i) => i.id === selectedInventoryId)) {
+      const firstAvailable = inventory.find((i) => i.stock > 0) || inventory[0];
+      if (firstAvailable) setSelectedInventoryId(firstAvailable.id);
+    }
+  }, [inventory, selectedInventoryId]);
 
   // --- CASH CUT STATE ---
   const todayStr = new Date().toISOString().split('T')[0];
@@ -48,19 +53,34 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [actualCashInDrawer, setActualCashInDrawer] = useState<number>(0);
   const [closeNotes, setCloseNotes] = useState('');
-  const [cashierName, setCashierName] = useState('Valeria Ramos');
+  const [cashierName, setCashierName] = useState(
+    () => staff.find((s) => s.role === 'reception')?.fullName || 'Recepción / Caja'
+  );
 
-  // Add item to cart
+  // Add item to cart with stock validation
   const handleAddToCart = () => {
     const item = inventory.find((i) => i.id === selectedInventoryId);
-    if (!item) return;
+    if (!item) {
+      showToast('Selecciona un producto de inventario.', 'error');
+      return;
+    }
+    if (itemQuantity <= 0) return;
+
+    const existingIndex = cart.findIndex((c) => c.inventoryItemId === item.id);
+    const currentInCart = existingIndex >= 0 ? cart[existingIndex].quantity : 0;
+    if (currentInCart + itemQuantity > item.stock) {
+      showToast(`Stock insuficiente para ${item.name}. Disponible: ${item.stock} pzas.`, 'error');
+      return;
+    }
 
     const unitPrice = item.salePrice || (item as any).price || 0;
-    const existingIndex = cart.findIndex((c) => c.inventoryItemId === item.id);
     if (existingIndex >= 0) {
       const updated = [...cart];
-      updated[existingIndex].quantity += itemQuantity;
-      updated[existingIndex].total = updated[existingIndex].quantity * updated[existingIndex].unitPrice;
+      updated[existingIndex] = {
+        ...updated[existingIndex],
+        quantity: currentInCart + itemQuantity,
+        total: (currentInCart + itemQuantity) * updated[existingIndex].unitPrice,
+      };
       setCart(updated);
     } else {
       setCart([
@@ -103,6 +123,7 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
     // Imprimir ticket automáticamente
     printReceipt(sale);
 
+    showToast(`Venta ${sale.folio} registrada por $${cartTotal.toLocaleString('es-MX')} MXN.`, 'success');
     setCart([]);
     setCustomerName('Venta General / Mostrador');
     setCustomerPhone('');
@@ -160,12 +181,14 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
 
   const handleOpenDrawer = () => {
     openCashCut(Number(initialFund), todayStr);
+    showToast(`Caja abierta con fondo inicial de $${Number(initialFund).toLocaleString('es-MX')} MXN.`, 'success');
   };
 
   const handleConfirmCloseCut = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCut) return;
     closeCashCut(activeCut.id, Number(actualCashInDrawer), cashierName, closeNotes);
+    showToast('Corte de caja cerrado y guardado en historial.', 'success');
     setShowCloseModal(false);
     setActualCashInDrawer(0);
     setCloseNotes('');
@@ -216,6 +239,25 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
 
       {/* --- SECCIÓN 1: PUNTO DE VENTA MOSTRADOR --- */}
       {activeSubTab === 'pos' && (
+        <div className="space-y-4">
+          {!activeCut && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-amber-900">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Caja diaria cerrada:</strong> abre la caja del día antes de cobrar para incluir automáticamente tus ventas en el arqueo.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('cash_cut')}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold transition cursor-pointer"
+              >
+                Ir a Abrir Caja
+              </button>
+            </div>
+          )}
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Panel Izquierdo: Selección de Refacciones */}
           <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
@@ -399,6 +441,7 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
             </form>
           </div>
         </div>
+        </div>
       )}
 
       {/* --- SECCIÓN 2: CORTE DIARIO DE CAJA & ARQUEO --- */}
@@ -455,36 +498,46 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
 
             {/* Métricas de Caja Abierta */}
             {activeCut && (
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 pt-4">
-                <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
-                  <span className="text-[10px] text-neutral-500 font-bold uppercase block">Fondo Inicial</span>
-                  <p className="text-base font-black font-mono text-[#010101] mt-0.5">
-                    ${activeCut.initialCash.toLocaleString('es-MX')}
-                  </p>
-                </div>
-                <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
-                  <span className="text-[10px] text-neutral-500 font-bold uppercase block">Ventas Efectivo</span>
-                  <p className="text-base font-black font-mono text-emerald-700 mt-0.5">
-                    ${activeCut.totalCashSales.toLocaleString('es-MX')}
-                  </p>
-                </div>
-                <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
-                  <span className="text-[10px] text-neutral-500 font-bold uppercase block">Ventas Tarjeta</span>
-                  <p className="text-base font-black font-mono text-blue-700 mt-0.5">
-                    ${activeCut.totalCardSales.toLocaleString('es-MX')}
-                  </p>
-                </div>
-                <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
-                  <span className="text-[10px] text-neutral-500 font-bold uppercase block">Transferencias SPEI</span>
-                  <p className="text-base font-black font-mono text-purple-700 mt-0.5">
-                    ${activeCut.totalTransferSales.toLocaleString('es-MX')}
-                  </p>
-                </div>
-                <div className="bg-neutral-900 text-white p-3 rounded-xl">
-                  <span className="text-[10px] text-neutral-400 font-bold uppercase block">Efectivo Esperado</span>
-                  <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
-                    ${(activeCut.initialCash + activeCut.totalCashSales - activeCut.totalCashExpenses).toLocaleString('es-MX')}
-                  </p>
+              <div className="space-y-3 pt-4">
+                <p className="text-[11px] text-neutral-500">
+                  Sincronizado automáticamente con <strong>Ventas de Mostrador + Cobros de Órdenes de Taller - Gastos en Efectivo</strong>.
+                </p>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
+                    <span className="text-[10px] text-neutral-500 font-bold uppercase block">Fondo Inicial</span>
+                    <p className="text-base font-black font-mono text-[#010101] mt-0.5">
+                      ${activeCut.initialCash.toLocaleString('es-MX')}
+                    </p>
+                  </div>
+                  <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
+                    <span className="text-[10px] text-neutral-500 font-bold uppercase block">Ingresos Efectivo</span>
+                    <p className="text-base font-black font-mono text-emerald-700 mt-0.5">
+                      ${activeCut.totalCashSales.toLocaleString('es-MX')}
+                    </p>
+                  </div>
+                  <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
+                    <span className="text-[10px] text-neutral-500 font-bold uppercase block">Cobros Tarjeta</span>
+                    <p className="text-base font-black font-mono text-blue-700 mt-0.5">
+                      ${activeCut.totalCardSales.toLocaleString('es-MX')}
+                    </p>
+                  </div>
+                  <div className="bg-neutral-50 p-3 rounded-xl border border-neutral-100">
+                    <span className="text-[10px] text-neutral-500 font-bold uppercase block">Transferencias SPEI</span>
+                    <p className="text-base font-black font-mono text-purple-700 mt-0.5">
+                      ${activeCut.totalTransferSales.toLocaleString('es-MX')}
+                    </p>
+                  </div>
+                  <div className="bg-neutral-900 text-white p-3 rounded-xl">
+                    <span className="text-[10px] text-neutral-400 font-bold uppercase block">Efectivo Esperado</span>
+                    <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
+                      ${(activeCut.initialCash + activeCut.totalCashSales - activeCut.totalCashExpenses).toLocaleString('es-MX')}
+                    </p>
+                    {activeCut.totalCashExpenses > 0 && (
+                      <span className="text-[9px] text-rose-300 font-mono block">
+                        Gastos efec.: -${activeCut.totalCashExpenses.toLocaleString('es-MX')}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

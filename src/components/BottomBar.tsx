@@ -64,10 +64,10 @@ export const BottomBar: React.FC<BottomBarProps> = ({
     );
   }
 
-  // Standard bottom bar for all other roles on mobile and tablet
+  // Standard bottom bar for all other roles on mobile and tablet (horizontally scrollable)
   return (
     <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#010101]/95 backdrop-blur-md border-t border-[#AAA8A9]/20 px-2 py-1.5 shadow-2xl select-none pb-safe">
-      <div className="flex items-center justify-around max-w-xl mx-auto">
+      <div className="flex items-center flex-nowrap justify-start sm:justify-around gap-1 overflow-x-auto no-scrollbar max-w-3xl mx-auto">
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = activeModule === item.id;
@@ -75,11 +75,12 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             <button
               key={item.id}
               onClick={() => onSelectModule(item.id)}
-              className={`flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition min-w-[56px] cursor-pointer ${
+              className={`shrink-0 flex flex-col items-center justify-center py-1 px-2 rounded-xl transition min-w-[66px] cursor-pointer ${
                 isActive
                   ? 'text-[#DD040F] font-bold'
                   : 'text-[#AAA8A9] hover:text-white font-medium'
               }`}
+              title={item.label}
             >
               <div
                 className={`p-1.5 rounded-lg transition ${
@@ -88,7 +89,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
               >
                 <Icon className="w-4 h-4" />
               </div>
-              <span className="text-[10px] mt-0.5 tracking-tight truncate max-w-[68px]">
+              <span className="text-[10px] mt-0.5 tracking-tight truncate max-w-[66px]">
                 {item.label.split(' ')[0]}
               </span>
             </button>

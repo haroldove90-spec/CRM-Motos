@@ -1,17 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import {
-  History,
-  Boxes,
   CheckCircle2,
-  AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
   Search,
   Filter,
-  DollarSign,
-  TrendingUp,
-  FileSpreadsheet,
 } from 'lucide-react';
 
 interface KardexAndAuditProps {
@@ -26,6 +18,7 @@ export const KardexAndAuditTab: React.FC<KardexAndAuditProps> = ({ mode }) => {
     counterSales,
     adjustInventoryStock,
     recordInventoryMovement,
+    showToast,
   } = useCRM();
 
   const [searchKardex, setSearchKardex] = useState('');
@@ -40,7 +33,18 @@ export const KardexAndAuditTab: React.FC<KardexAndAuditProps> = ({ mode }) => {
     return init;
   });
 
+  useEffect(() => {
+    setCounts((prev) => {
+      const next: Record<string, number> = {};
+      inventory.forEach((item) => {
+        next[item.id] = prev[item.id] !== undefined ? prev[item.id] : item.stock;
+      });
+      return next;
+    });
+  }, [inventory]);
+
   const [appliedAudit, setAppliedAudit] = useState(false);
+  const [confirmApplyAudit, setConfirmApplyAudit] = useState(false);
 
   // Business division calculations:
   // 1. Refacciones vendidas a través de reparaciones de taller
@@ -65,8 +69,17 @@ export const KardexAndAuditTab: React.FC<KardexAndAuditProps> = ({ mode }) => {
     });
   });
 
+  const pendingDiffCount = inventory.filter((item) => {
+    const counted = counts[item.id] !== undefined ? counts[item.id] : item.stock;
+    return counted !== item.stock;
+  }).length;
+
   const handleApplyAuditAdjustments = () => {
-    if (!window.confirm('¿Confirmas ajustar el stock del sistema al conteo físico verificado?')) return;
+    if (pendingDiffCount === 0) {
+      showToast('No hay diferencias pendientes entre el conteo físico y el sistema.', 'info');
+      setConfirmApplyAudit(false);
+      return;
+    }
 
     inventory.forEach((item) => {
       const counted = counts[item.id] !== undefined ? counts[item.id] : item.stock;
@@ -82,12 +95,14 @@ export const KardexAndAuditTab: React.FC<KardexAndAuditProps> = ({ mode }) => {
           previousStock: item.stock,
           newStock: counted,
           reference: 'Auditoría Conteo Físico',
-          user: 'Roberto Gómez (Almacén)',
+          user: 'Almacén / Auditoría',
         });
       }
     });
 
+    setConfirmApplyAudit(false);
     setAppliedAudit(true);
+    showToast(`Auditoría aplicada: ${pendingDiffCount} ajuste(s) registrados en Kardex.`, 'success');
     setTimeout(() => setAppliedAudit(false), 4000);
   };
 
@@ -296,13 +311,44 @@ export const KardexAndAuditTab: React.FC<KardexAndAuditProps> = ({ mode }) => {
             </div>
 
             <button
-              onClick={handleApplyAuditAdjustments}
-              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition shadow-sm shadow-emerald-600/30"
+              type="button"
+              onClick={() => {
+                if (pendingDiffCount === 0) {
+                  showToast('No hay diferencias por aplicar en el conteo actual.', 'info');
+                  return;
+                }
+                setConfirmApplyAudit(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition shadow-sm shadow-emerald-600/30 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Aplicar Ajustes al Inventario</span>
+              <span>Aplicar Ajustes ({pendingDiffCount})</span>
             </button>
           </div>
+
+          {confirmApplyAudit && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="font-bold text-amber-900">
+                ¿Confirmas ajustar el stock del sistema en {pendingDiffCount} refacción(es) y registrar los movimientos en Kardex?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmApplyAudit(false)}
+                  className="px-3 py-1.5 bg-white border border-neutral-300 text-neutral-700 rounded-lg font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyAuditAdjustments}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold cursor-pointer"
+                >
+                  Confirmar Ajustes
+                </button>
+              </div>
+            </div>
+          )}
 
           {appliedAudit && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-bold flex items-center gap-2">

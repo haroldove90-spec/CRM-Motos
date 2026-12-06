@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useCRM } from '../../context/CRMContext';
+import { getOrderPaidAmount, getOrderBalance } from '../../lib/security';
 import {
   DollarSign,
   TrendingUp,
@@ -7,14 +8,13 @@ import {
   Building2,
   Users,
   Plus,
-  Calendar,
   CheckCircle,
   Phone,
   FileText,
-  Search,
   Download,
   CreditCard,
-  Clock
+  Clock,
+  Tag,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -24,21 +24,30 @@ export const ReceivablesPayablesTab: React.FC = () => {
     orders,
     suppliers,
     supplierInvoices,
+    brandWarranties,
+    brandControlData,
     registerSupplierPayment,
     addSupplier,
     addSupplierInvoice,
     registerPayment,
+    showToast,
   } = useCRM();
 
   const [activeSubTab, setActiveSubTab] = useState<'receivables' | 'payables' | 'suppliers'>('receivables');
-  const [searchTerm, setSearchTerm] = useState('');
-  
+
   // Modals
   const [showSupplierModal, setShowSupplierModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
+  const [supplierPayMethod, setSupplierPayMethod] = useState<'transferencia' | 'efectivo' | 'tarjeta'>('transferencia');
+
+  // Direct Client Collection Modal
+  const [collectOrder, setCollectOrder] = useState<any>(null);
+  const [clientPayAmount, setClientPayAmount] = useState<number>(0);
+  const [clientPayMethod, setClientPayMethod] = useState<'efectivo' | 'tarjeta' | 'transferencia'>('efectivo');
+  const [clientPayRef, setClientPayRef] = useState('');
 
   // New Supplier Form
   const [newSupplier, setNewSupplier] = useState({
@@ -64,20 +73,32 @@ export const ReceivablesPayablesTab: React.FC = () => {
     notes: '',
   });
 
-  // Calculations for Cuentas por Cobrar (Clientes)
+  // Calculations for Cuentas por Cobrar (Clientes — incluye entregadas con saldo pendiente)
   const clientDebtors = orders
     .map(order => {
-      const paid = (order.deposit || 0) + (order.payments || []).reduce((sum, p) => sum + p.amount, 0);
-      const pending = Math.max(0, order.total - paid);
+      const paid = getOrderPaidAmount(order);
+      const pending = getOrderBalance(order);
       return {
         ...order,
         paidAmount: paid,
         pendingBalance: pending,
       };
     })
-    .filter(order => order.pendingBalance > 0 && order.status !== 'entregado');
+    .filter(order => order.pendingBalance > 0);
 
   const totalReceivables = clientDebtors.reduce((sum, o) => sum + o.pendingBalance, 0);
+
+  // Por Cobrar a Marcas (Garantías B2B + Control de Marcas)
+  const brandWarrantiesPending = brandWarranties
+    .filter(w => w.paymentStatus !== 'cobrada')
+    .reduce((sum, w) => sum + w.totalToRecover, 0);
+  const brandControlPending = [
+    ...(brandControlData.dinamo || []),
+    ...(brandControlData.bds || []),
+  ]
+    .filter(r => r.cobrado !== 'SI')
+    .reduce((sum, r) => sum + Number(r.cantidad || 0), 0);
+  const totalBrandReceivables = brandWarrantiesPending + brandControlPending;
 
   // Calculations for Cuentas por Pagar (Proveedores)
   const pendingInvoices = supplierInvoices.filter(inv => inv.status !== 'pagada');
@@ -137,10 +158,33 @@ export const ReceivablesPayablesTab: React.FC = () => {
 
   const handlePaySupplierInvoice = () => {
     if (!selectedInvoice || paymentAmount <= 0) return;
-    registerSupplierPayment(selectedInvoice.id, paymentAmount);
+    registerSupplierPayment(selectedInvoice.id, paymentAmount, supplierPayMethod);
+    showToast(
+      `Pago de $${paymentAmount.toLocaleString('es-MX')} registrado a ${selectedInvoice.supplierName} y sincronizado en Finanzas.`,
+      'success'
+    );
     setShowPaymentModal(false);
     setSelectedInvoice(null);
     setPaymentAmount(0);
+  };
+
+  const handleConfirmClientCollection = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!collectOrder || clientPayAmount <= 0) return;
+    registerPayment(collectOrder.id, {
+      method: clientPayMethod,
+      amount: Number(clientPayAmount),
+      date: new Date().toISOString(),
+      reference: clientPayRef.trim() || undefined,
+      invoiceNumber: clientPayRef.trim() || `COB-${collectOrder.orderNumber || collectOrder.id}`,
+    });
+    showToast(
+      `Cobro de $${Number(clientPayAmount).toLocaleString('es-MX')} aplicado a ${collectOrder.id} (sincronizado con Caja y Finanzas).`,
+      'success'
+    );
+    setCollectOrder(null);
+    setClientPayAmount(0);
+    setClientPayRef('');
   };
 
   // Export PDF Report
@@ -227,10 +271,10 @@ export const ReceivablesPayablesTab: React.FC = () => {
       </div>
 
       {/* Summary Stat Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white p-5 rounded-xl border border-emerald-100 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase text-emerald-700 tracking-wider">Cuentas por Cobrar</span>
+            <span className="text-xs font-semibold uppercase text-emerald-700 tracking-wider">Por Cobrar Clientes</span>
             <div className="p-2 bg-emerald-50 rounded-lg text-emerald-600">
               <TrendingUp className="w-5 h-5" />
             </div>
@@ -238,7 +282,20 @@ export const ReceivablesPayablesTab: React.FC = () => {
           <p className="text-2xl font-bold text-gray-900 mt-2">
             ${totalReceivables.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
           </p>
-          <p className="text-xs text-gray-500 mt-1">{clientDebtors.length} clientes con saldo pendiente</p>
+          <p className="text-xs text-gray-500 mt-1">{clientDebtors.length} órdenes con saldo pendiente</p>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-purple-100 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase text-purple-700 tracking-wider">Por Cobrar Marcas</span>
+            <div className="p-2 bg-purple-50 rounded-lg text-purple-600">
+              <Tag className="w-5 h-5" />
+            </div>
+          </div>
+          <p className="text-2xl font-bold text-gray-900 mt-2">
+            ${totalBrandReceivables.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+          </p>
+          <p className="text-xs text-gray-500 mt-1">Garantías B2B + Control de Marcas</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-rose-100 shadow-xs">
@@ -251,7 +308,7 @@ export const ReceivablesPayablesTab: React.FC = () => {
           <p className="text-2xl font-bold text-gray-900 mt-2">
             ${totalPayables.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
           </p>
-          <p className="text-xs text-gray-500 mt-1">{pendingInvoices.length} facturas de proveedores por liquidar</p>
+          <p className="text-xs text-gray-500 mt-1">{pendingInvoices.length} facturas de proveedores</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-amber-100 shadow-xs">
@@ -262,12 +319,12 @@ export const ReceivablesPayablesTab: React.FC = () => {
             </div>
           </div>
           <p className="text-2xl font-bold text-gray-900 mt-2">{overdueInvoices.length}</p>
-          <p className="text-xs text-gray-500 mt-1">Requieren atención prioritaria de tesorería</p>
+          <p className="text-xs text-gray-500 mt-1">Atención prioritaria de tesorería</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-blue-100 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase text-blue-700 tracking-wider">Proveedores Registrados</span>
+            <span className="text-xs font-semibold uppercase text-blue-700 tracking-wider">Proveedores</span>
             <div className="p-2 bg-blue-50 rounded-lg text-blue-600">
               <Building2 className="w-5 h-5" />
             </div>
@@ -376,19 +433,34 @@ export const ReceivablesPayablesTab: React.FC = () => {
                         ${order.pendingBalance.toFixed(2)}
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <a
-                          href={`https://wa.me/52${order.customerPhone.replace(/\D/g, '')}?text=Hola%20${encodeURIComponent(
-                            order.customerName
-                          )},%20te%20saludamos%20de%20QROMOTOS.%20Te%20recordamos%20que%20tu%20orden%20${order.id}%20tiene%20un%20saldo%20pendiente%20de%20$${order.pendingBalance.toFixed(
-                            2
-                          )}.%20¡Quedamos%20a%20tus%20órdenes!`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-md transition"
-                        >
-                          <Phone className="w-3 h-3" />
-                          Cobrar por WhatsApp
-                        </a>
+                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCollectOrder(order);
+                              setClientPayAmount(Number(order.pendingBalance.toFixed(2)));
+                              setClientPayMethod('efectivo');
+                              setClientPayRef('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold bg-[#010101] text-white hover:bg-neutral-800 rounded-md transition cursor-pointer"
+                          >
+                            <CreditCard className="w-3 h-3" />
+                            Registrar Cobro
+                          </button>
+                          <a
+                            href={`https://wa.me/52${order.customerPhone.replace(/\D/g, '')}?text=Hola%20${encodeURIComponent(
+                              order.customerName
+                            )},%20te%20saludamos%20de%20QROMOTOS.%20Te%20recordamos%20que%20tu%20orden%20${order.id}%20tiene%20un%20saldo%20pendiente%20de%20$${order.pendingBalance.toFixed(
+                              2
+                            )}.%20¡Quedamos%20a%20tus%20órdenes!`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-md transition"
+                          >
+                            <Phone className="w-3 h-3" />
+                            WhatsApp
+                          </a>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -761,7 +833,7 @@ export const ReceivablesPayablesTab: React.FC = () => {
               </div>
             </div>
 
-            <div className="mb-4">
+            <div className="mb-3">
               <label className="block text-xs font-semibold text-gray-700 mb-1">Monto a Liquidar / Abonar ($ MXN)</label>
               <input
                 type="number"
@@ -773,22 +845,117 @@ export const ReceivablesPayablesTab: React.FC = () => {
               />
             </div>
 
+            <div className="mb-4">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Forma de Pago (Se registra en Finanzas)</label>
+              <select
+                value={supplierPayMethod}
+                onChange={e => setSupplierPayMethod(e.target.value as any)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
+              >
+                <option value="transferencia">Transferencia Bancaria SPEI</option>
+                <option value="efectivo">Efectivo (Descuenta de Caja Abierta)</option>
+                <option value="tarjeta">Tarjeta Empresarial</option>
+              </select>
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowPaymentModal(false)}
-                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg text-sm"
+                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg text-sm cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={handlePaySupplierInvoice}
-                className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700"
+                className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 cursor-pointer"
               >
                 Confirmar Pago
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Registrar Cobro Directo a Cliente */}
+      {collectOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-gray-900 mb-1">Registrar Cobro a Cliente</h3>
+            <p className="text-xs text-gray-500 mb-4">
+              Orden <span className="font-mono font-bold text-gray-800">{collectOrder.id}</span> — {collectOrder.customerName}
+            </p>
+            <form onSubmit={handleConfirmClientCollection} className="space-y-3">
+              <div className="bg-gray-50 p-3 rounded-lg text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span>Total Orden:</span>
+                  <span className="font-semibold">${collectOrder.total.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Abonado:</span>
+                  <span className="text-emerald-700 font-semibold">${collectOrder.paidAmount.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Saldo Pendiente:</span>
+                  <span className="font-bold text-rose-600">${collectOrder.pendingBalance.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Monto a Cobrar ($ MXN) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={collectOrder.pendingBalance}
+                  required
+                  value={clientPayAmount}
+                  onChange={e => setClientPayAmount(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base font-bold text-gray-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Método de Pago</label>
+                <select
+                  value={clientPayMethod}
+                  onChange={e => setClientPayMethod(e.target.value as any)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
+                >
+                  <option value="efectivo">Efectivo</option>
+                  <option value="tarjeta">Tarjeta</option>
+                  <option value="transferencia">Transferencia SPEI</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Referencia (Opcional)</label>
+                <input
+                  type="text"
+                  value={clientPayRef}
+                  onChange={e => setClientPayRef(e.target.value)}
+                  placeholder="Folio SPEI / Voucher"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCollectOrder(null)}
+                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg text-sm cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 cursor-pointer"
+                >
+                  Aplicar Cobro
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

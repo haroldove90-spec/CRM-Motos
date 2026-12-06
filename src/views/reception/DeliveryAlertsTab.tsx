@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import { ServiceOrder } from '../../types/crm';
+import { formatOrderFolio } from '../../lib/security';
 import {
   AlertTriangle,
   Clock,
@@ -207,7 +208,7 @@ export const DeliveryAlertsTab: React.FC<DeliveryAlertsTabProps> = ({
                   return (
                     <tr key={order.id} className="hover:bg-neutral-50/80 transition">
                       <td className="py-3 px-4 font-mono font-bold text-neutral-900">
-                        {order.orderNumber}
+                        {formatOrderFolio(order)}
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-bold text-[#010101]">{order.customerName}</p>

@@ -24,7 +24,16 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ currentRole }) => {
-  const { setRole, isSampleDataCleared, clearAllSampleData, restoreSampleData } = useCRM();
+  const {
+    setRole,
+    isSampleDataCleared,
+    clearAllSampleData,
+    restoreSampleData,
+    syncFromSupabase,
+    supabaseStatus,
+    lastSyncedAt,
+    showToast,
+  } = useCRM();
   const [confirmModal, setConfirmModal] = useState<'clear' | 'restore' | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -45,14 +54,25 @@ export const Header: React.FC<HeaderProps> = ({ currentRole }) => {
     try {
       if (confirmModal === 'clear') {
         await clearAllSampleData();
+        showToast('Datos de muestra eliminados permanentemente.', 'info');
       } else if (confirmModal === 'restore') {
         await restoreSampleData();
+        showToast('Datos de muestra restaurados.', 'success');
       }
     } finally {
       setIsProcessing(false);
       setConfirmModal(null);
     }
   };
+
+  const handleManualSync = async () => {
+    const res = await syncFromSupabase();
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const formattedSyncTime = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+    : null;
 
   return (
     <>
@@ -69,6 +89,36 @@ export const Header: React.FC<HeaderProps> = ({ currentRole }) => {
 
           {/* Right Action Cluster */}
           <div className="flex items-center gap-2 sm:gap-3">
+            {/* Manual Cloud Sync Button */}
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={supabaseStatus === 'syncing'}
+              title={
+                formattedSyncTime
+                  ? `Sincronizado a las ${formattedSyncTime}. Clic para actualizar ahora.`
+                  : 'Sincronizar datos con Supabase'
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#141414] hover:bg-[#202020] transition text-xs font-semibold text-[#AAA8A9] hover:text-white border border-[#AAA8A9]/30 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  supabaseStatus === 'syncing'
+                    ? 'animate-spin text-[#DD040F]'
+                    : supabaseStatus === 'connected'
+                    ? 'text-emerald-400'
+                    : 'text-[#AAA8A9]'
+                }`}
+              />
+              <span className="hidden xl:inline text-[11px] font-mono">
+                {supabaseStatus === 'syncing'
+                  ? 'Sincronizando...'
+                  : formattedSyncTime
+                  ? `Sync ${formattedSyncTime}`
+                  : 'Sincronizar'}
+              </span>
+            </button>
+
             {/* Active Role Selector / Badge with quick switch */}
             <div className="relative group">
               <button

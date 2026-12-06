@@ -88,6 +88,7 @@ export interface ServiceItem {
   totalPrice: number;
   approvedByClient: boolean;
   isDispensed?: boolean; // Surtido por el almacén
+  inventoryItemId?: string; // Vínculo directo al inventario
 }
 
 export interface TimeLog {
@@ -167,7 +168,7 @@ export interface ServiceOrder {
   notes?: string;
   estimatedTotal?: number;
   // Requerimientos 24-OCT: Marcas, garantías, imprevistos y entregas
-  serviceType?: 'particular' | 'mantenimiento_marca' | 'garantia_marca';
+  serviceType?: 'particular' | 'mantenimiento_marca' | 'garantia_marca' | 'armado_activacion';
   brandWarrantyFolio?: string;
   isWarrantyReentry?: boolean;
   promisedDeliveryDate?: string;
@@ -233,7 +234,7 @@ export interface InventoryItem {
 export interface StaffUser {
   id: string;
   fullName: string;
-  role: 'admin' | 'reception' | 'mechanic' | 'warehouse';
+  role: 'admin' | 'reception' | 'mechanic' | 'warehouse' | 'brand_control';
   phone: string;
   email: string;
   active: boolean;
@@ -273,6 +274,10 @@ export interface WorkshopSettings {
   profecoDefaultPenaltyPercent?: number;
   profecoDefaultTestRadiusKm?: number;
   profecoDefaultCancellationDays?: number;
+  // Finanzas & Seguridad
+  fixedAssetsValue?: number; // Activo fijo real (herramienta, elevadores, mobiliario)
+  rolePinHashes?: Partial<Record<UserRole, string>>; // Hashes SHA-256 de PINs opcionales por rol
+  autoSyncIntervalSeconds?: number;
 }
 
 export interface KPIData {
@@ -349,6 +354,7 @@ export interface Expense {
     | 'mantenimiento_instalaciones'
     | 'publicidad'
     | 'impuestos'
+    | 'proveedores'
     | 'otro';
   amount: number;
   date: string;
@@ -482,7 +488,7 @@ export interface PhysicalCountItem {
 // 8. Marcas y Garantías Oficiales (Vento, Dinamo, etc.)
 export interface BrandWarranty {
   id: string;
-  brand: 'Vento' | 'Dinamo' | 'Italika' | 'Bajaj' | 'Honda' | 'Yamaha' | 'Otra';
+  brand: 'Vento' | 'Dinamo' | 'MB' | 'BDS' | 'Veloci' | 'Carabela' | 'Italika' | 'Bajaj' | 'Honda' | 'Yamaha' | 'Otra';
   externalBrandFolio: string; // Folio de reclamo de la agencia
   orderId?: string;
   clientName: string;

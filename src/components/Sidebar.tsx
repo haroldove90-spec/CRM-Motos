@@ -60,6 +60,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'kanban', label: 'Tablero OS', icon: KanbanSquare },
         { id: 'staff', label: 'Personal & Comisiones', icon: Users },
         { id: 'profeco', label: 'Contratos PROFECO', icon: ShieldCheck },
+        { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
         { id: 'reports', label: 'Reportes & Rentabilidad', icon: BarChart3 },
         { id: 'settings', label: 'Ajustes & Supabase', icon: Settings },
       ];
@@ -74,6 +75,8 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'customers', label: 'Clientes CRM', icon: Users },
         { id: 'motorcycles', label: 'Motos', icon: Bike },
         { id: 'billing', label: 'Cotización & Cobro', icon: Receipt },
+        { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
+        { id: 'campaigns', label: 'Campañas WhatsApp', icon: MessageCircle },
       ];
     case 'mechanic':
       return [
@@ -109,7 +112,6 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'quote', label: 'Aprobar Cotización', icon: Receipt },
         { id: 'carnet', label: 'Carnet de Servicio', icon: BookOpen },
         { id: 'complaints', label: 'Quejas & Satisfacción', icon: HeartHandshake },
-        { id: 'campaigns', label: 'Campañas & Próximo Serv.', icon: MessageCircle },
         { id: 'contact', label: 'Soporte & Garantía', icon: ShieldCheck },
       ];
     default:

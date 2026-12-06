@@ -14,6 +14,7 @@ import {
 import { TicketModal } from './TicketModal';
 import { WhatsAppModal } from './WhatsAppModal';
 import { HojaDeServicioPDFModal } from './HojaDeServicioPDFModal';
+import { getOrderBalance, getOrderPaidAmount } from '../lib/security';
 
 interface OrderDetailModalProps {
   orderId: string;
@@ -35,6 +36,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     registerPayment,
     updateQualityChecklist,
     completeOrderCheckout,
+    approveFinding,
+    showToast,
   } = useCRM();
 
   const order = orders.find((o) => o.id === orderId);
@@ -46,6 +49,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
   const [newItemType, setNewItemType] = useState<'mano_de_obra' | 'repuesto'>('mano_de_obra');
   const [newItemDesc, setNewItemDesc] = useState('');
   const [newItemPartNum, setNewItemPartNum] = useState('');
+  const [newItemInventoryId, setNewItemInventoryId] = useState('');
   const [newItemQty, setNewItemQty] = useState(1);
   const [newItemPrice, setNewItemPrice] = useState(settings.standardLaborHourRate);
 
@@ -61,6 +65,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
   // Checkout Signature & Notes
   const [checkoutNotes, setCheckoutNotes] = useState('');
   const [signedName, setSignedName] = useState('');
+  const [confirmUnpaidCheckout, setConfirmUnpaidCheckout] = useState(false);
 
   // Sub-modals
   const [showTicket, setShowTicket] = useState(false);
@@ -89,7 +94,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const balanceDue = Math.max(0, order.total - (order.deposit || 0));
+  const totalPaid = getOrderPaidAmount(order);
+  const balanceDue = getOrderBalance(order);
 
   const handleAddItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,6 +104,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
       description: newItemDesc,
       type: newItemType,
       partNumber: newItemPartNum || undefined,
+      inventoryItemId: newItemInventoryId || undefined,
       quantity: Number(newItemQty),
       unitPrice: Number(newItemPrice),
       totalPrice: Number(newItemQty) * Number(newItemPrice),
@@ -106,11 +113,14 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     });
     setNewItemDesc('');
     setNewItemPartNum('');
+    setNewItemInventoryId('');
     setNewItemQty(1);
     setNewItemPrice(newItemType === 'mano_de_obra' ? settings.standardLaborHourRate : 300);
+    showToast('Concepto agregado a la orden.', 'success');
   };
 
   const handleSelectInventoryPart = (invId: string) => {
+    setNewItemInventoryId(invId);
     const part = inventory.find((p) => p.id === invId);
     if (!part) return;
     setNewItemType('repuesto');
@@ -121,7 +131,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
 
   const handleSaveDiagnostic = () => {
     updateServiceOrder(order.id, { diagnosticNotes: diagNotes });
-    alert('Diagnóstico técnico guardado con éxito.');
+    showToast('Diagnóstico técnico guardado con éxito.', 'success');
   };
 
   const handleAddDiagnosticPhoto = () => {
@@ -129,6 +139,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     const currentPhotos = order.diagnosticPhotos || [];
     updateServiceOrder(order.id, { diagnosticPhotos: [...currentPhotos, diagPhotoInput] });
     setDiagPhotoInput('');
+    showToast('Fotografía agregada al diagnóstico.', 'success');
   };
 
   const handleRegisterPayment = (e: React.FormEvent) => {
@@ -143,6 +154,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     });
     setPayAmount(0);
     setPayRef('');
+    showToast('Cobro registrado y sincronizado con Corte de Caja.', 'success');
   };
 
   const handleToggleQualityItem = (key: string) => {
@@ -156,15 +168,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     updateQualityChecklist(order.id, order.qualityChecklist || [], !order.washedAndCleaned);
   };
 
-  const handleCompleteCheckout = () => {
-    if (balanceDue > 0) {
-      if (!window.confirm(`Aún existe un saldo pendiente de $${balanceDue.toLocaleString()} MXN. ¿Deseas entregar el vehículo de todos modos?`)) {
-        return;
-      }
-    }
+  const executeCheckout = () => {
     const signature = signedName ? `Firma Digital de: ${signedName}` : 'Conformidad de entrega registrada';
     completeOrderCheckout(order.id, signature, checkoutNotes || 'Entrega completada satisfactoriamente.');
-    alert('¡Orden finalizada y entregada con éxito! Se programó el recordatorio de mantenimiento.');
+    setConfirmUnpaidCheckout(false);
+    showToast('¡Orden finalizada y entregada! Se programó recordatorio de servicio.', 'success');
+  };
+
+  const handleCompleteCheckout = () => {
+    if (balanceDue > 0 && !confirmUnpaidCheckout) {
+      setConfirmUnpaidCheckout(true);
+      return;
+    }
+    executeCheckout();
   };
 
   return (
@@ -602,7 +618,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                                 type="button"
                                 onClick={() => {
                                   const res = dispenseInventoryItem(order.id, item.id);
-                                  if (!res.success) alert(res.error);
+                                  if (!res.success) {
+                                    showToast(res.error || 'No se pudo surtir la pieza.', 'error');
+                                  } else {
+                                    showToast('Pieza surtida y registrada en Kardex.', 'success');
+                                  }
                                 }}
                                 className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#DD040F] text-white hover:bg-[#b5030c] transition cursor-pointer"
                               >
@@ -627,6 +647,43 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                   </tbody>
                 </table>
               </div>
+
+              {/* Imprevistos / Hallazgos Adicionales reportados por el técnico */}
+              {order.additionalFindings && order.additionalFindings.length > 0 && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+                  <h4 className="font-extrabold text-xs uppercase tracking-wider text-amber-900">
+                    Trabajos Adicionales / Imprevistos Reportados ({order.additionalFindings.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {order.additionalFindings.map((f) => (
+                      <div key={f.id} className="p-3 bg-white rounded-lg border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <p className="font-bold text-[#010101]">{f.description}</p>
+                          <p className="text-[11px] text-neutral-500">
+                            Reportó: {f.reportedBy} • Costo est.: <strong className="font-mono text-[#010101]">${f.estimatedCost.toLocaleString()}</strong>
+                          </p>
+                        </div>
+                        {f.approvedByClient ? (
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[11px]">
+                            ✓ Autorizado y sumado
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              approveFinding(order.id, f.id, true);
+                              showToast('Trabajo adicional autorizado y sumado al total con IVA.', 'success');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#010101] hover:bg-[#DD040F] text-white font-bold text-[11px] transition cursor-pointer"
+                          >
+                            Autorizar y Sumar a Orden
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Financial Totals */}
               <div className="flex justify-end p-4 bg-[#F8F9FA] rounded-xl border border-neutral-200 text-xs">
@@ -730,7 +787,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                 </div>
                 <div className="bg-[#F8F9FA] p-3.5 rounded-xl border border-neutral-200">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[#010101]">Total Pagado / Anticipos</span>
-                  <p className="text-xl font-extrabold text-[#010101] font-mono">${(order.deposit || 0).toLocaleString()}</p>
+                  <p className="text-xl font-extrabold text-[#010101] font-mono">${totalPaid.toLocaleString()}</p>
                 </div>
                 <div className={`p-3.5 rounded-xl border ${balanceDue > 0 ? 'bg-[#DD040F]/5 border-[#DD040F]/30' : 'bg-[#F8F9FA] border-neutral-200'}`}>
                   <span className={`text-[10px] font-bold uppercase tracking-wider ${balanceDue > 0 ? 'text-[#DD040F]' : 'text-neutral-400'}`}>Saldo Pendiente</span>
@@ -835,11 +892,35 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                       />
                     </div>
                   </div>
+                  {confirmUnpaidCheckout && balanceDue > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Atención: existe un saldo pendiente de <strong>${balanceDue.toLocaleString()} MXN</strong>. ¿Confirmas entregar la moto a crédito?
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmUnpaidCheckout(false)}
+                          className="px-3 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white font-bold cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={executeCheckout}
+                          className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-black font-black cursor-pointer"
+                        >
+                          Sí, entregar con saldo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex justify-end pt-2">
                     <button
                       type="button"
                       onClick={handleCompleteCheckout}
-                      className="px-6 py-2.5 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-extrabold transition shadow-lg shadow-[#DD040F]/30"
+                      className="px-6 py-2.5 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-extrabold transition shadow-lg shadow-[#DD040F]/30 cursor-pointer"
                     >
                       Completar Entrega y Cerrar Orden
                     </button>

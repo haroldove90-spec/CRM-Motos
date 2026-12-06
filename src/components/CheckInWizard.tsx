@@ -20,10 +20,12 @@ import {
   MessageCircle,
   FileText,
   AlertCircle,
+  ShieldCheck,
 } from 'lucide-react';
 import { HojaDeServicioPDFModal } from './HojaDeServicioPDFModal';
 import { TicketModal } from './TicketModal';
 import { WhatsAppModal } from './WhatsAppModal';
+import { ProfecoContractFormModal } from './ProfecoContractFormModal';
 
 interface CheckInWizardProps {
   onOrderCreated?: (order: ServiceOrder) => void;
@@ -59,7 +61,21 @@ const SERVICE_ACTIVITIES_LIST: { key: keyof ServiceActivitiesState; label: strin
 ];
 
 export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) => {
-  const { customers, motorcycles, staff, addCustomer, addMotorcycle, createServiceOrder } = useCRM();
+  const {
+    customers,
+    motorcycles,
+    orders,
+    inventory,
+    staff,
+    settings,
+    addCustomer,
+    addMotorcycle,
+    createServiceOrder,
+    showToast,
+  } = useCRM();
+
+  const nextOrderNumber =
+    orders.length > 0 ? Math.max(...orders.map((o) => o.orderNumber || 1000)) + 1 : 1001;
 
   // Mode: existing vs new client/bike
   const [clientSearch, setClientSearch] = useState('');
@@ -123,37 +139,40 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
   const [observations, setObservations] = useState('');
   const [assignedMechanicId, setAssignedMechanicId] = useState('');
   const [priority, setPriority] = useState<'normal' | 'alta' | 'urgente'>('normal');
+  const [serviceType, setServiceType] = useState<'particular' | 'mantenimiento_marca' | 'garantia_marca' | 'armado_activacion'>('particular');
+  const [brandWarrantyFolio, setBrandWarrantyFolio] = useState('');
+  const [isWarrantyReentry, setIsWarrantyReentry] = useState(false);
+  const [promisedDeliveryDate, setPromisedDeliveryDate] = useState(
+    new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0]
+  );
 
-  // Concept rows (matching CLAVE | No. | CONCEPTO | IMPORTE)
+  // Concept rows (matching CLAVE | No. | CONCEPTO | IMPORTE) - empieza limpio para no contaminar órdenes reales
   const [concepts, setConcepts] = useState<
-    { id: string; clave: string; no: number; concepto: string; importe: number }[]
-  >([
     {
-      id: 'c-1',
-      clave: 'SRV-01',
-      no: 1,
-      concepto: 'Servicio Preventivo Integral & Afinación Mayor',
-      importe: 650,
-    },
-    {
-      id: 'c-2',
-      clave: 'REF-02',
-      no: 1,
-      concepto: 'Aceite Sintético Motul 7100 4T 10W40 (1L)',
-      importe: 320,
-    },
-  ]);
+      id: string;
+      clave: string;
+      no: number;
+      concepto: string;
+      importe: number;
+      type: 'mano_de_obra' | 'repuesto';
+      partNumber?: string;
+      inventoryItemId?: string;
+    }[]
+  >([]);
 
-  const [newConceptClave, setNewConceptClave] = useState('SRV-03');
+  const [newConceptType, setNewConceptType] = useState<'mano_de_obra' | 'repuesto'>('mano_de_obra');
+  const [newConceptClave, setNewConceptClave] = useState('SRV-01');
   const [newConceptQty, setNewConceptQty] = useState(1);
   const [newConceptDesc, setNewConceptDesc] = useState('');
-  const [newConceptPrice, setNewConceptPrice] = useState(250);
+  const [newConceptPrice, setNewConceptPrice] = useState(settings.standardLaborHourRate || 350);
+  const [selectedInvId, setSelectedInvId] = useState('');
 
   // Post-Creation Modals
   const [createdOrder, setCreatedOrder] = useState<ServiceOrder | null>(null);
   const [showHojaPDFModal, setShowHojaPDFModal] = useState(false);
   const [showTicketModal, setShowTicketModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+  const [showProfecoModal, setShowProfecoModal] = useState(false);
 
   // Filtered customer search
   const filteredCustomers = customers.filter(
@@ -194,32 +213,69 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
     setDiagramPoints((prev) => prev.filter((p) => p.id !== id));
   };
 
+  // Select inventory item into concept form
+  const handlePickInventoryPart = (invId: string) => {
+    setSelectedInvId(invId);
+    if (!invId) return;
+    const part = inventory.find((i) => i.id === invId);
+    if (!part) return;
+    setNewConceptType('repuesto');
+    setNewConceptClave(part.partNumber || `REF-${concepts.length + 1}`);
+    setNewConceptDesc(part.name);
+    setNewConceptQty(1);
+    setNewConceptPrice(part.salePrice || 0);
+  };
+
   // Add concept row
   const handleAddConcept = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newConceptDesc.trim()) return;
+    const qty = Math.max(1, Number(newConceptQty) || 1);
+    const unitPrice = Math.max(0, Number(newConceptPrice) || 0);
+    const matchedPart = selectedInvId ? inventory.find((i) => i.id === selectedInvId) : undefined;
     setConcepts((prev) => [
       ...prev,
       {
         id: `concept-${Date.now()}`,
-        clave: newConceptClave,
-        no: Number(newConceptQty),
+        clave: newConceptClave.trim() || (newConceptType === 'repuesto' ? `REF-${prev.length + 1}` : `SRV-${prev.length + 1}`),
+        no: qty,
         concepto: newConceptDesc.trim(),
-        importe: Number(newConceptPrice),
+        importe: qty * unitPrice,
+        type: newConceptType,
+        partNumber: matchedPart?.partNumber || (newConceptType === 'repuesto' ? newConceptClave.trim() : undefined),
+        inventoryItemId: matchedPart?.id,
       },
     ]);
     setNewConceptDesc('');
-    setNewConceptClave(`SRV-${concepts.length + 2}`);
+    setSelectedInvId('');
+    setNewConceptQty(1);
+    setNewConceptClave(`SRV-${String(concepts.length + 2).padStart(2, '0')}`);
+    setNewConceptPrice(settings.standardLaborHourRate || 350);
+  };
+
+  const handleLoadQuickTuneUp = () => {
+    setConcepts((prev) => [
+      ...prev,
+      {
+        id: `concept-${Date.now()}-1`,
+        clave: 'SRV-01',
+        no: 1,
+        concepto: 'Servicio Preventivo Integral & Afinación',
+        importe: settings.standardLaborHourRate || 650,
+        type: 'mano_de_obra',
+      },
+    ]);
   };
 
   const handleRemoveConcept = (id: string) => {
     setConcepts((prev) => prev.filter((c) => c.id !== id));
   };
 
-  // Financial calculations
+  // Financial calculations using workshop taxPercentage
+  const taxRate = settings.taxPercentage ?? 16;
   const subtotal = concepts.reduce((acc, c) => acc + c.importe, 0);
-  const tax = Math.round(subtotal * 0.16);
-  const total = subtotal + tax;
+  const tax = Number(((subtotal * taxRate) / 100).toFixed(2));
+  const total = Number((subtotal + tax).toFixed(2));
 
   // Submit and create official Service Order
   const handleSubmitCheckIn = (e: React.FormEvent) => {
@@ -231,7 +287,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
     // 1. Resolve Customer
     if (isNewClient || !selectedCustomer) {
       if (!clientName || !clientPhone) {
-        alert('Por favor indica el nombre y teléfono del cliente.');
+        showToast('Por favor indica el nombre y teléfono del cliente.', 'error');
         return;
       }
       const created = addCustomer({
@@ -248,7 +304,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
     // 2. Resolve Motorcycle
     if (isNewMoto || !selectedMotoId) {
       if (!motoModel || !motoBrand) {
-        alert('Por favor indica la marca y modelo de la motocicleta.');
+        showToast('Por favor indica la marca y modelo de la motocicleta.', 'error');
         return;
       }
       const createdM = addMotorcycle(finalCustomer.id, {
@@ -286,12 +342,14 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
       clave: c.clave,
       rowNumber: c.no,
       description: c.concepto,
-      type: (c.concepto.toLowerCase().includes('aceite') || c.concepto.toLowerCase().includes('filtro') || c.concepto.toLowerCase().includes('bujía') || c.concepto.toLowerCase().includes('pastilla') ? 'repuesto' : 'mano_de_obra') as 'repuesto' | 'mano_de_obra',
+      type: c.type,
+      partNumber: c.partNumber,
+      inventoryItemId: c.inventoryItemId,
       quantity: c.no,
       unitPrice: c.no > 0 ? c.importe / c.no : c.importe,
       totalPrice: c.importe,
       approvedByClient: true,
-      isDispensed: false,
+      isDispensed: c.type === 'mano_de_obra',
     }));
 
     // 4. Create Service Order with all official Hoja de Servicio fields
@@ -315,6 +373,10 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
       status: assignedMechanicId ? 'en_diagnostico' : 'pendiente',
       assignedMechanicId: assignedMechanicId || undefined,
       assignedMechanicName: assignedStaff?.fullName,
+      serviceType,
+      brandWarrantyFolio: brandWarrantyFolio.trim() || undefined,
+      isWarrantyReentry,
+      promisedDeliveryDate: promisedDeliveryDate || undefined,
       checkIn: {
         fuelLevel,
         mileage: motoMileage,
@@ -342,7 +404,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
     });
 
     setCreatedOrder(order);
-    setShowHojaPDFModal(true);
+    showToast(`Orden OS-${order.orderNumber} creada correctamente.`, 'success');
     if (onOrderCreated) {
       onOrderCreated(order);
     }
@@ -370,7 +432,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
         <div className="flex items-center gap-2">
           <div className="border border-neutral-700 bg-neutral-900 px-4 py-2 rounded-xl text-center">
             <span className="text-[10px] text-neutral-400 block font-bold uppercase tracking-wider">Folio Siguiente</span>
-            <span className="text-lg font-mono font-black text-[#DD040F]"># 1001+</span>
+            <span className="text-lg font-mono font-black text-[#DD040F]">OS-{nextOrderNumber}</span>
           </div>
         </div>
       </div>
@@ -856,7 +918,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-bold text-neutral-700 mb-1">Mecánico Asignado</label>
               <select
@@ -882,27 +944,111 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                 onChange={(e) => setPriority(e.target.value as any)}
                 className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-300 rounded-xl text-xs sm:text-sm text-[#010101] focus:border-[#DD040F] focus:outline-hidden"
               >
-                <option value="normal">Normal (Tiempo estándar de turno)</option>
+                <option value="normal">Normal (Tiempo estándar)</option>
                 <option value="alta">Alta (Mismo día)</option>
-                <option value="urgente">Urgente (Moto de trabajo / Entrega prioritaria)</option>
+                <option value="urgente">Urgente (Entrega prioritaria)</option>
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1">Fecha Prometida de Entrega</label>
+              <input
+                type="date"
+                value={promisedDeliveryDate}
+                onChange={(e) => setPromisedDeliveryDate(e.target.value)}
+                className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-300 rounded-xl text-xs sm:text-sm text-[#010101] font-mono font-bold focus:border-[#DD040F] focus:outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1">Tipo de Servicio</label>
+              <select
+                value={serviceType}
+                onChange={(e) => setServiceType(e.target.value as any)}
+                className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-300 rounded-xl text-xs sm:text-sm text-[#010101] focus:border-[#DD040F] focus:outline-hidden font-semibold"
+              >
+                <option value="particular">Cliente Particular</option>
+                <option value="mantenimiento_marca">Mantenimiento de Marca</option>
+                <option value="garantia_marca">Garantía Oficial de Marca</option>
+                <option value="armado_activacion">Armado / Activación Agencia</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center pt-1">
+            {serviceType !== 'particular' && (
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">Folio Externo de Marca / Ticket</label>
+                <input
+                  type="text"
+                  placeholder="Ej: VNT-2026-081 o Ticket agencia..."
+                  value={brandWarrantyFolio}
+                  onChange={(e) => setBrandWarrantyFolio(e.target.value)}
+                  className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-300 rounded-xl text-xs font-mono text-[#010101] focus:border-[#DD040F] focus:outline-hidden"
+                />
+              </div>
+            )}
+            <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isWarrantyReentry}
+                onChange={(e) => setIsWarrantyReentry(e.target.checked)}
+                className="w-4 h-4 accent-[#DD040F]"
+              />
+              <span className="text-xs font-bold text-amber-900">
+                Marcar como Reingreso por Garantía de Taller (90 días PROFECO)
+              </span>
+            </label>
           </div>
         </div>
 
         {/* SECCIÓN 5: TABLA DE CONCEPTOS (CLAVE | No. | CONCEPTO | IMPORTE) */}
         <div className="bg-white p-5 sm:p-6 rounded-2xl border border-neutral-300 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between border-b pb-3 border-neutral-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 border-neutral-200">
             <div>
               <h3 className="font-black text-sm text-[#010101] uppercase tracking-wide">
                 5. Conceptos & Presupuesto Inicial (Hoja de Trabajo)
               </h3>
-              <p className="text-xs text-neutral-500">Mano de obra, aceites y refacciones presupuestadas</p>
+              <p className="text-xs text-neutral-500">Mano de obra, aceites y refacciones vinculadas al almacén</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleLoadQuickTuneUp}
+                className="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-xs font-bold text-[#010101] transition cursor-pointer"
+              >
+                + Servicio Afinación
+              </button>
+              {inventory.length > 0 && (
+                <select
+                  value={selectedInvId}
+                  onChange={(e) => handlePickInventoryPart(e.target.value)}
+                  className="bg-[#F8F9FA] border border-neutral-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#010101] max-w-[260px]"
+                >
+                  <option value="">Cargar Refacción de Inventario...</option>
+                  {inventory.slice(0, 200).map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      [{inv.partNumber}] {inv.name} (Stock: {inv.stock}) - ${inv.salePrice}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
           {/* Quick add concept form */}
           <div className="p-3 bg-[#F8F9FA] rounded-xl border border-neutral-300 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-neutral-600 mb-1">TIPO</label>
+              <select
+                value={newConceptType}
+                onChange={(e) => setNewConceptType(e.target.value as 'mano_de_obra' | 'repuesto')}
+                className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold text-[#010101]"
+              >
+                <option value="mano_de_obra">Mano Obra</option>
+                <option value="repuesto">Refacción</option>
+              </select>
+            </div>
             <div className="sm:col-span-2">
               <label className="block text-[11px] font-bold text-neutral-600 mb-1">CLAVE</label>
               <input
@@ -913,8 +1059,8 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                 className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-neutral-600 mb-1">CANT (No.)</label>
+            <div className="sm:col-span-1">
+              <label className="block text-[11px] font-bold text-neutral-600 mb-1">CANT</label>
               <input
                 type="number"
                 min={1}
@@ -923,7 +1069,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                 className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
               />
             </div>
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-4">
               <label className="block text-[11px] font-bold text-neutral-600 mb-1">CONCEPTO</label>
               <input
                 type="text"
@@ -934,7 +1080,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-neutral-600 mb-1">IMPORTE ($)</label>
+              <label className="block text-[11px] font-bold text-neutral-600 mb-1">P. UNIT ($)</label>
               <input
                 type="number"
                 min={0}
@@ -962,28 +1108,42 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                   <th className="p-2.5 text-center w-20">CLAVE</th>
                   <th className="p-2.5 text-center w-16">No.</th>
                   <th className="p-2.5">CONCEPTO</th>
+                  <th className="p-2.5 text-center w-24">TIPO</th>
                   <th className="p-2.5 text-right w-28">IMPORTE</th>
                   <th className="p-2.5 text-center w-12"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
-                {concepts.map((c) => (
-                  <tr key={c.id} className="hover:bg-neutral-50">
-                    <td className="p-2.5 text-center font-mono font-bold text-neutral-700">{c.clave}</td>
-                    <td className="p-2.5 text-center font-mono">{c.no}</td>
-                    <td className="p-2.5 font-bold text-[#010101]">{c.concepto}</td>
-                    <td className="p-2.5 text-right font-mono font-bold text-[#010101]">${c.importe.toLocaleString()}</td>
-                    <td className="p-2.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveConcept(c.id)}
-                        className="text-neutral-400 hover:text-[#DD040F] transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                {concepts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-5 text-center text-neutral-400">
+                      Sin conceptos aún. Puedes agregar mano de obra o refacciones arriba, o crear la orden para diagnosticar primero.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  concepts.map((c) => (
+                    <tr key={c.id} className="hover:bg-neutral-50">
+                      <td className="p-2.5 text-center font-mono font-bold text-neutral-700">{c.clave}</td>
+                      <td className="p-2.5 text-center font-mono">{c.no}</td>
+                      <td className="p-2.5 font-bold text-[#010101]">{c.concepto}</td>
+                      <td className="p-2.5 text-center">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${c.type === 'repuesto' ? 'bg-red-50 text-[#DD040F]' : 'bg-neutral-100 text-neutral-700'}`}>
+                          {c.type === 'repuesto' ? 'Refacción' : 'Mano Obra'}
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-right font-mono font-bold text-[#010101]">${c.importe.toLocaleString()}</td>
+                      <td className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveConcept(c.id)}
+                          className="text-neutral-400 hover:text-[#DD040F] transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -996,7 +1156,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                 <span className="font-mono font-bold">${subtotal.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-neutral-600">
-                <span>I.V.A (16%):</span>
+                <span>I.V.A ({taxRate}%):</span>
                 <span className="font-mono font-bold">${tax.toLocaleString()}</span>
               </div>
               <div className="flex justify-between text-[#010101] font-black text-sm pt-1.5 border-t-2 border-black">
@@ -1058,6 +1218,14 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
               </button>
               <button
                 type="button"
+                onClick={() => setShowProfecoModal(true)}
+                className="col-span-2 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Generar Contrato PROFECO de esta Orden</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowWhatsAppModal(true)}
                 className="col-span-2 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold transition border border-neutral-700 cursor-pointer"
               >
@@ -1072,6 +1240,9 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
                 setCreatedOrder(null);
                 setObservations('');
                 setDiagramPoints([]);
+                setConcepts([]);
+                setBrandWarrantyFolio('');
+                setIsWarrantyReentry(false);
               }}
               className="w-full py-2.5 rounded-xl bg-neutral-100 text-neutral-700 text-xs font-bold hover:bg-neutral-200 transition cursor-pointer"
             >
@@ -1100,6 +1271,18 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
           order={createdOrder}
           onClose={() => setShowWhatsAppModal(false)}
           defaultType="checkin"
+        />
+      )}
+
+      {/* PROFECO Contract Modal pre-filled with this order */}
+      {showProfecoModal && createdOrder && (
+        <ProfecoContractFormModal
+          initialOrderId={createdOrder.id}
+          onClose={() => setShowProfecoModal(false)}
+          onSaved={() => {
+            setShowProfecoModal(false);
+            showToast('Contrato PROFECO generado y vinculado a la orden.', 'success');
+          }}
         />
       )}
     </div>

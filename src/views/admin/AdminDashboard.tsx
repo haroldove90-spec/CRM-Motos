@@ -27,6 +27,9 @@ import {
   Check,
   Code2,
   AlertTriangle,
+  Lock,
+  Unlock,
+  KeyRound,
 } from 'lucide-react';
 import { KanbanBoard } from '../../components/KanbanBoard';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
@@ -39,7 +42,10 @@ import { ReceivablesPayablesTab } from './ReceivablesPayablesTab';
 import { FormalPayrollTab } from './FormalPayrollTab';
 import { BrandWarrantiesTab } from './BrandWarrantiesTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
+import { ComplaintsAndCampaignsTab } from '../client/ComplaintsAndCampaignsTab';
 import { getEnvSupabaseConfig } from '../../lib/supabase';
+import { getOrderBalance } from '../../lib/security';
+import { UserRole } from '../../types/crm';
 import fullSupabaseSql from '../../../supabase_schema.sql?raw';
 
 interface AdminDashboardProps {
@@ -57,6 +63,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     staff,
     settings,
     inventory,
+    counterSales,
     profecoContracts,
     addStaff,
     updateStaff,
@@ -69,6 +76,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearSupabaseRecords,
     clearAllSampleData,
     isSampleDataCleared,
+    lastSyncedAt,
+    hasRolePin,
+    setRolePin,
+    clearRolePin,
+    showToast,
   } = useCRM();
 
   const [subTab, setSubTab] = useState<string>(activeModule);
@@ -92,6 +104,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [newStaffCommission, setNewStaffCommission] = useState(15);
   const [newStaffSpecialty, setNewStaffSpecialty] = useState('');
+  const [newStaffBaseSalary, setNewStaffBaseSalary] = useState<number>(3500);
+  const [newStaffFreq, setNewStaffFreq] = useState<'semanal' | 'quincenal' | 'mensual'>('quincenal');
+  const [newStaffNss, setNewStaffNss] = useState('');
+  const [newStaffCurp, setNewStaffCurp] = useState('');
+  const [newStaffBank, setNewStaffBank] = useState('');
 
   // Settings form state
   const [workshopName, setWorkshopName] = useState(settings.workshopName);
@@ -101,7 +118,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [phone, setPhone] = useState(settings.phone);
   const [whatsapp, setWhatsapp] = useState(settings.whatsapp);
   const [laborRate, setLaborRate] = useState(settings.standardLaborHourRate);
+  const [taxPercentage, setTaxPercentage] = useState(settings.taxPercentage ?? 16);
+  const [fixedAssetsValue, setFixedAssetsValue] = useState(settings.fixedAssetsValue ?? 0);
   const [warranty, setWarranty] = useState(settings.warrantyPolicy);
+
+  // Role PIN management state
+  const [pinDrafts, setPinDrafts] = useState<Partial<Record<UserRole, string>>>({});
+  const [pinBusyRole, setPinBusyRole] = useState<UserRole | null>(null);
+
+  // Inline delete confirmation state (replaces window.confirm)
+  const [confirmItemDelete, setConfirmItemDelete] = useState<
+    | { type: 'staff'; id: string; label: string }
+    | { type: 'order'; id: string; label: string }
+    | { type: 'profeco'; id: string; label: string }
+    | null
+  >(null);
 
   // PROFECO Settings Form State (Personalización de plantilla para Admin)
   const [profecoRegNum, setProfecoRegNum] = useState(settings.profecoRegistrationNumber || '5126-2025');
@@ -149,6 +180,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editStaffEmail, setEditStaffEmail] = useState('');
   const [editStaffCommission, setEditStaffCommission] = useState(15);
   const [editStaffSpecialty, setEditStaffSpecialty] = useState('');
+  const [editStaffBaseSalary, setEditStaffBaseSalary] = useState<number>(3500);
+  const [editStaffFreq, setEditStaffFreq] = useState<'semanal' | 'quincenal' | 'mensual'>('quincenal');
+  const [editStaffNss, setEditStaffNss] = useState('');
+  const [editStaffCurp, setEditStaffCurp] = useState('');
+  const [editStaffBank, setEditStaffBank] = useState('');
 
   const openEditStaff = (m: StaffUser) => {
     setEditingStaff(m);
@@ -158,6 +194,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setEditStaffEmail(m.email || '');
     setEditStaffCommission(m.commissionPercentage);
     setEditStaffSpecialty(m.specialty || '');
+    setEditStaffBaseSalary(m.baseSalary || 0);
+    setEditStaffFreq(m.payrollFrequency || 'quincenal');
+    setEditStaffNss(m.nssIMSS || '');
+    setEditStaffCurp(m.curp || '');
+    setEditStaffBank(m.bankAccount || '');
   };
 
   const handleSaveEditStaff = (e: React.FormEvent) => {
@@ -170,7 +211,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       email: editStaffEmail,
       commissionPercentage: Number(editStaffCommission),
       specialty: editStaffSpecialty,
+      baseSalary: Number(editStaffBaseSalary),
+      payrollFrequency: editStaffFreq,
+      nssIMSS: editStaffNss.trim() || undefined,
+      curp: editStaffCurp.trim().toUpperCase() || undefined,
+      bankAccount: editStaffBank.trim() || undefined,
     });
+    showToast('Datos de personal actualizados.', 'success');
     setEditingStaff(null);
   };
 
@@ -210,11 +257,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       active: true,
       commissionPercentage: Number(newStaffCommission),
       specialty: newStaffSpecialty,
+      baseSalary: Number(newStaffBaseSalary),
+      payrollFrequency: newStaffFreq,
+      nssIMSS: newStaffNss.trim() || undefined,
+      curp: newStaffCurp.trim().toUpperCase() || undefined,
+      bankAccount: newStaffBank.trim() || undefined,
     });
+    showToast(`Integrante ${newStaffName} registrado correctamente.`, 'success');
     setNewStaffName('');
     setNewStaffPhone('');
     setNewStaffEmail('');
     setNewStaffSpecialty('');
+    setNewStaffBaseSalary(3500);
+    setNewStaffNss('');
+    setNewStaffCurp('');
+    setNewStaffBank('');
     setShowAddStaff(false);
   };
 
@@ -228,6 +285,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       phone,
       whatsapp,
       standardLaborHourRate: Number(laborRate),
+      taxPercentage: Number(taxPercentage),
+      fixedAssetsValue: Number(fixedAssetsValue),
       warrantyPolicy: warranty,
       supabaseUrl: sbUrl,
       supabaseAnonKey: sbKey,
@@ -241,7 +300,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       profecoDefaultCancellationDays: Number(profecoCancelDays),
     });
     setSettingsSavedMsg(true);
+    showToast('Ajustes del taller guardados.', 'success');
     setTimeout(() => setSettingsSavedMsg(false), 3500);
+  };
+
+  const handleSaveRolePin = async (roleKey: UserRole) => {
+    const rawPin = (pinDrafts[roleKey] || '').trim();
+    if (!/^\d{4,6}$/.test(rawPin)) {
+      showToast('El PIN debe tener entre 4 y 6 dígitos numéricos.', 'error');
+      return;
+    }
+    setPinBusyRole(roleKey);
+    try {
+      await setRolePin(roleKey, rawPin);
+      setPinDrafts((prev) => ({ ...prev, [roleKey]: '' }));
+      showToast('PIN de acceso actualizado y cifrado correctamente.', 'success');
+    } finally {
+      setPinBusyRole(null);
+    }
+  };
+
+  const handleRemoveRolePin = (roleKey: UserRole) => {
+    clearRolePin(roleKey);
+    showToast('PIN eliminado para este rol.', 'info');
   };
 
   const handleTestSupabase = async () => {
@@ -331,10 +412,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   });
 
   const handleDeleteProfecoContract = (id: string, folio: string) => {
-    if (window.confirm(`¿Confirmas eliminar el Contrato PROFECO con Folio ${folio}?`)) {
-      deleteProfecoContract(id);
-    }
+    setConfirmItemDelete({ type: 'profeco', id, label: `Contrato PROFECO ${folio}` });
   };
+
+  // Real productivity & valuation metrics (no hardcoded fake numbers)
+  const nowDate = new Date();
+  const todayIso = nowDate.toISOString().split('T')[0];
+  const weekAgoMs = nowDate.getTime() - 7 * 24 * 60 * 60 * 1000;
+  const currentMonth = nowDate.getMonth();
+  const currentYear = nowDate.getFullYear();
+  const currentMonthLabel = nowDate.toLocaleDateString('es-MX', { month: 'long' });
+
+  const ordersTodayCount = orders.filter((o) => o.createdAt?.startsWith(todayIso)).length;
+  const ordersLast7DaysCount = orders.filter(
+    (o) => o.createdAt && new Date(o.createdAt).getTime() >= weekAgoMs
+  ).length;
+  const ordersThisMonthCount = orders.filter((o) => {
+    if (!o.createdAt) return false;
+    const d = new Date(o.createdAt);
+    return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+  }).length;
+  const ordersThisYearCount = orders.filter(
+    (o) => o.createdAt && new Date(o.createdAt).getFullYear() === currentYear
+  ).length;
+
+  const inventoryCostValue = (inventory || []).reduce(
+    (sum, i) => sum + (i.costPrice || 0) * i.stock,
+    0
+  );
+  const fixedAssetsVal = settings.fixedAssetsValue || 0;
+  const pendingReceivablesTotal = orders.reduce((sum, o) => sum + getOrderBalance(o), 0);
+  const workingCapitalValue = kpis.monthRevenue + pendingReceivablesTotal;
+  const totalValuation = inventoryCostValue + fixedAssetsVal + workingCapitalValue;
+
+  // Real last-7-days chart (Labor vs Parts from orders + counterSales)
+  const weeklyChartData = Array.from({ length: 7 }, (_, idx) => {
+    const d = new Date(nowDate);
+    d.setDate(nowDate.getDate() - (6 - idx));
+    const dateIso = d.toISOString().split('T')[0];
+    const dayLabel =
+      idx === 6
+        ? 'Hoy'
+        : d.toLocaleDateString('es-MX', { weekday: 'short' }).replace('.', '');
+
+    let labor = 0;
+    let parts = 0;
+    orders.forEach((o) => {
+      if (o.createdAt?.startsWith(dateIso)) {
+        (o.items || []).forEach((it) => {
+          if (it.approvedByClient) {
+            if (it.type === 'mano_de_obra') labor += it.totalPrice;
+            else parts += it.totalPrice;
+          }
+        });
+      }
+    });
+    counterSales.forEach((s) => {
+      if (s.date?.startsWith(dateIso)) {
+        parts += s.total;
+      }
+    });
+
+    return { day: dayLabel, labor, parts };
+  });
+  const maxWeeklyBarValue = Math.max(
+    1,
+    ...weeklyChartData.map((d) => Math.max(d.labor, d.parts))
+  );
 
   const handleSaveProfecoSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -423,30 +567,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Por Día</span>
                   <p className="text-xl font-black text-[#010101] font-mono mt-0.5">
-                    {orders.filter((o) => o.createdAt?.startsWith(new Date().toISOString().split('T')[0])).length || 3}
+                    {ordersTodayCount}
                   </p>
                   <span className="text-[9px] text-neutral-400">Hoy</span>
                 </div>
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Por Semana</span>
                   <p className="text-xl font-black text-[#010101] font-mono mt-0.5">
-                    {orders.length + 5}
+                    {ordersLast7DaysCount}
                   </p>
                   <span className="text-[9px] text-neutral-400">Últimos 7 días</span>
                 </div>
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Por Mes</span>
                   <p className="text-xl font-black text-[#DD040F] font-mono mt-0.5">
-                    {orders.length + 22}
+                    {ordersThisMonthCount}
                   </p>
-                  <span className="text-[9px] text-neutral-400">Octubre</span>
+                  <span className="text-[9px] text-neutral-400 capitalize">{currentMonthLabel}</span>
                 </div>
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Por Año</span>
                   <p className="text-xl font-black text-[#010101] font-mono mt-0.5">
-                    {orders.length + 185}
+                    {ordersThisYearCount}
                   </p>
-                  <span className="text-[9px] text-neutral-400">Acumulado 2026</span>
+                  <span className="text-[9px] text-neutral-400">Acumulado {currentYear}</span>
                 </div>
               </div>
             </div>
@@ -461,36 +605,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </h3>
                 </div>
                 <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                  Patrimonio QROMOTOS
+                  Datos Reales en Vivo
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center pt-1">
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Inventario Físico</span>
                   <p className="text-sm font-black text-[#010101] font-mono mt-1">
-                    ${((inventory || []).reduce((sum, i) => sum + ((i.costPrice || (i as any).cost || 0) * i.stock), 0)).toLocaleString('es-MX')}
+                    ${inventoryCostValue.toLocaleString('es-MX')}
                   </p>
-                  <span className="text-[9px] text-neutral-400">Refacciones en stock</span>
+                  <span className="text-[9px] text-neutral-400">Valuado a costo</span>
                 </div>
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Activo Fijo</span>
                   <p className="text-sm font-black text-[#010101] font-mono mt-1">
-                    $285,000
+                    ${fixedAssetsVal.toLocaleString('es-MX')}
                   </p>
-                  <span className="text-[9px] text-neutral-400">Rampas, herramientas, dyno</span>
+                  <span className="text-[9px] text-neutral-400">Configurable en Ajustes</span>
                 </div>
                 <div className="bg-neutral-50 p-2.5 rounded-xl border border-neutral-100">
                   <span className="text-[10px] text-neutral-500 font-bold uppercase block">Circulante</span>
                   <p className="text-sm font-black text-emerald-700 font-mono mt-1">
-                    ${(kpis.monthRevenue + 35000).toLocaleString('es-MX')}
+                    ${workingCapitalValue.toLocaleString('es-MX')}
                   </p>
-                  <span className="text-[9px] text-neutral-400">Bancos + Cuentas x Cobrar</span>
+                  <span className="text-[9px] text-neutral-400">Ingresos mes + CxC</span>
                 </div>
               </div>
               <div className="bg-neutral-900 text-white p-2.5 rounded-xl flex items-center justify-between text-xs">
-                <span className="font-bold">INVERSIÓN TOTAL ESTIMADA:</span>
+                <span className="font-bold">VALUACIÓN PATRIMONIAL TOTAL:</span>
                 <span className="font-mono font-black text-emerald-400 text-sm">
-                  ${(((inventory || []).reduce((sum, i) => sum + ((i.costPrice || (i as any).cost || 0) * i.stock), 0)) + 285000 + kpis.monthRevenue + 35000).toLocaleString('es-MX')} MXN
+                  ${totalValuation.toLocaleString('es-MX')} MXN
                 </span>
               </div>
             </div>
@@ -502,8 +646,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
               <div className="flex items-center justify-between border-b pb-3 border-neutral-100">
                 <div>
-                  <h3 className="font-extrabold text-sm text-[#010101]">Rendimiento e Ingresos Semanales</h3>
-                  <p className="text-xs text-neutral-500">Mano de obra vs Venta de Repuestos</p>
+                  <h3 className="font-extrabold text-sm text-[#010101]">Rendimiento e Ingresos Últimos 7 Días</h3>
+                  <p className="text-xs text-neutral-500">Mano de obra vs Refacciones (Órdenes + Mostrador)</p>
                 </div>
                 <div className="flex items-center gap-3 text-xs">
                   <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-[#DD040F] inline-block" /> Mano de Obra</span>
@@ -513,33 +657,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {/* Chart Visual */}
               <div className="h-48 flex items-end justify-between gap-3 pt-6 px-2">
-                {[
-                  { day: 'Lun', labor: 3200, parts: 4500 },
-                  { day: 'Mar', labor: 4800, parts: 6100 },
-                  { day: 'Mié', labor: 5400, parts: 5800 },
-                  { day: 'Jue', labor: 4100, parts: 7200 },
-                  { day: 'Vie', labor: 6800, parts: 9400 },
-                  { day: 'Sáb', labor: 8900, parts: 11200 },
-                  { day: 'Hoy', labor: 4500, parts: 6200 },
-                ].map((item, idx) => (
-                  <div key={idx} className="flex-1 flex flex-col items-center gap-2">
-                    <div className="w-full max-w-[36px] flex flex-col items-center gap-1">
-                      {/* Bar for Parts */}
-                      <div
-                        style={{ height: `${(item.parts / 12000) * 110}px` }}
-                        className="w-full bg-[#010101] rounded-t-md hover:bg-neutral-800 transition"
-                        title={`Refacciones: $${item.parts}`}
-                      />
-                      {/* Bar for Labor */}
-                      <div
-                        style={{ height: `${(item.labor / 12000) * 110}px` }}
-                        className="w-full bg-[#DD040F] rounded-t-md hover:bg-[#b5030c] transition"
-                        title={`Mano de obra: $${item.labor}`}
-                      />
+                {weeklyChartData.map((item, idx) => {
+                  const partsHeight = item.parts > 0 ? Math.max(8, Math.round((item.parts / maxWeeklyBarValue) * 110)) : 4;
+                  const laborHeight = item.labor > 0 ? Math.max(8, Math.round((item.labor / maxWeeklyBarValue) * 110)) : 4;
+                  return (
+                    <div key={idx} className="flex-1 flex flex-col items-center gap-2">
+                      <div className="w-full max-w-[44px] flex items-end justify-center gap-1 h-[120px]">
+                        <div
+                          style={{ height: `${laborHeight}px` }}
+                          className={`w-1/2 rounded-t-md transition ${item.labor > 0 ? 'bg-[#DD040F] hover:bg-[#b5030c]' : 'bg-neutral-100'}`}
+                          title={`Mano de obra (${item.day}): $${item.labor.toLocaleString('es-MX')}`}
+                        />
+                        <div
+                          style={{ height: `${partsHeight}px` }}
+                          className={`w-1/2 rounded-t-md transition ${item.parts > 0 ? 'bg-[#010101] hover:bg-neutral-800' : 'bg-neutral-100'}`}
+                          title={`Refacciones (${item.day}): $${item.parts.toLocaleString('es-MX')}`}
+                        />
+                      </div>
+                      <span className="text-[11px] font-bold text-neutral-500 capitalize">{item.day}</span>
                     </div>
-                    <span className="text-[11px] font-bold text-neutral-500">{item.day}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -616,6 +754,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="mechanic">Mecánico / Técnico</option>
                     <option value="reception">Recepción / Asesor</option>
                     <option value="warehouse">Almacén / Refacciones</option>
+                    <option value="brand_control">Control de Marcas</option>
                     <option value="admin">Administrador</option>
                   </select>
                 </div>
@@ -637,7 +776,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     required
                     value={newStaffPhone}
                     onChange={(e) => setNewStaffPhone(e.target.value)}
-                    placeholder="+52 55..."
+                    placeholder="+52 442..."
                     className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
                   />
                 </div>
@@ -659,6 +798,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) => setNewStaffSpecialty(e.target.value)}
                     placeholder="Ej. Motores 4T, Frenos ABS"
                     className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Sueldo Base ($ MXN)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newStaffBaseSalary}
+                    onChange={(e) => setNewStaffBaseSalary(Number(e.target.value))}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Frecuencia Nómina</label>
+                  <select
+                    value={newStaffFreq}
+                    onChange={(e) => setNewStaffFreq(e.target.value as any)}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
+                  >
+                    <option value="semanal">Semanal</option>
+                    <option value="quincenal">Quincenal</option>
+                    <option value="mensual">Mensual</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">NSS (IMSS)</label>
+                  <input
+                    type="text"
+                    value={newStaffNss}
+                    onChange={(e) => setNewStaffNss(e.target.value)}
+                    placeholder="11 dígitos IMSS"
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">CURP</label>
+                  <input
+                    type="text"
+                    value={newStaffCurp}
+                    onChange={(e) => setNewStaffCurp(e.target.value.toUpperCase())}
+                    placeholder="CURP 18 caracteres"
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono uppercase text-[#010101]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Cuenta Bancaria / CLABE</label>
+                  <input
+                    type="text"
+                    value={newStaffBank}
+                    onChange={(e) => setNewStaffBank(e.target.value)}
+                    placeholder="BBVA / CLABE 18 dígitos"
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono text-[#010101]"
                   />
                 </div>
               </div>
@@ -722,11 +913,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => {
-                            if (window.confirm(`¿Confirmas eliminar a ${m.fullName}?`)) {
-                              deleteStaff(m.id);
-                            }
-                          }}
+                          onClick={() => setConfirmItemDelete({ type: 'staff', id: m.id, label: m.fullName })}
                           className="p-1.5 bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] rounded-lg text-xs transition cursor-pointer"
                           title="Eliminar de personal"
                         >
@@ -882,11 +1069,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => {
-                                if (window.confirm(`¿Confirmas eliminar la orden ${ord.id} de ${ord.customerName}?`)) {
-                                  deleteServiceOrder(ord.id);
-                                }
-                              }}
+                              onClick={() => setConfirmItemDelete({ type: 'order', id: ord.id, label: `Orden ${ord.id} (${ord.customerName})` })}
                               className="p-1.5 bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] rounded-lg text-xs transition cursor-pointer"
                               title="Eliminar orden"
                             >
@@ -1277,6 +1460,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-200 rounded-xl text-xs text-[#010101]"
                 />
               </div>
+              <div>
+                <label className="block text-xs font-bold text-[#010101] mb-1">IVA Aplicable (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={taxPercentage}
+                  onChange={(e) => setTaxPercentage(Number(e.target.value))}
+                  className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-200 rounded-xl text-xs font-mono font-bold text-[#010101]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#010101] mb-1">Activo Fijo del Taller ($ MXN)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={fixedAssetsValue}
+                  onChange={(e) => setFixedAssetsValue(Number(e.target.value))}
+                  placeholder="Rampas, herramienta, equipo..."
+                  className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-200 rounded-xl text-xs font-mono font-bold text-[#010101]"
+                />
+              </div>
             </div>
 
             <div>
@@ -1289,6 +1494,86 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
             </div>
           </form>
+
+          {/* Seguridad: PINs de Acceso por Rol */}
+          <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
+            <div className="border-b pb-3 border-neutral-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-5 h-5 text-[#DD040F]" />
+                <div>
+                  <h3 className="font-extrabold text-base text-[#010101]">Control de Acceso: PIN por Rol</h3>
+                  <p className="text-xs text-neutral-500">
+                    Protege cada estación (Administración, Recepción, Mecánico, Almacén y Control de Marcas) con un PIN numérico de 4 a 6 dígitos. Los PINs se guardan cifrados y sincronizados en Supabase.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {(
+                [
+                  { role: 'admin', label: 'Administrador / Dueño' },
+                  { role: 'reception', label: 'Recepción & Caja' },
+                  { role: 'mechanic', label: 'Taller / Mecánicos' },
+                  { role: 'warehouse', label: 'Almacén / Refacciones' },
+                  { role: 'brand_control', label: 'Control de Marcas' },
+                ] as { role: UserRole; label: string }[]
+              ).map(({ role: rKey, label }) => {
+                const isProtected = hasRolePin(rKey);
+                return (
+                  <div key={rKey} className="p-3.5 rounded-xl bg-[#F8F9FA] border border-neutral-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-[#010101]">{label}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          isProtected
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-neutral-200 text-neutral-600'
+                        }`}
+                      >
+                        {isProtected ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                        {isProtected ? 'Con PIN' : 'Libre'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder={isProtected ? 'Nuevo PIN (4-6 dígitos)' : 'Definir PIN (4-6 dígitos)'}
+                        value={pinDrafts[rKey] || ''}
+                        onChange={(e) =>
+                          setPinDrafts((prev) => ({
+                            ...prev,
+                            [rKey]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                          }))
+                        }
+                        className="flex-1 px-2.5 py-1.5 bg-white border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
+                      />
+                      <button
+                        type="button"
+                        disabled={pinBusyRole === rKey}
+                        onClick={() => handleSaveRolePin(rKey)}
+                        className="px-2.5 py-1.5 bg-[#010101] hover:bg-neutral-800 text-white rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {isProtected ? 'Cambiar' : 'Activar'}
+                      </button>
+                      {isProtected && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveRolePin(rKey)}
+                          className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                          title="Quitar PIN"
+                        >
+                          Quitar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Supabase Integration & Database Controls */}
           <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-5">
@@ -1323,11 +1608,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span className="font-mono font-bold text-[#010101]">{envSupabase.projectId}</span>
               </div>
               <div>
-                <span className="block text-[10px] font-bold uppercase text-neutral-400">Estado de Muestra</span>
-                <span className="font-bold text-[#010101]">
-                  {isSampleDataCleared
-                    ? 'Muestra eliminada permanentemente (no se recargará)'
-                    : 'Datos de muestra activos'}
+                <span className="block text-[10px] font-bold uppercase text-neutral-400">Sincronización Automática</span>
+                <span className="font-bold text-[#010101] block">
+                  {lastSyncedAt
+                    ? `Última sync: ${new Date(lastSyncedAt).toLocaleTimeString('es-MX')}`
+                    : 'Pendiente de conexión'}
+                </span>
+                <span className="text-[10px] text-neutral-500">
+                  {isSampleDataCleared ? 'Muestra eliminada permanentemente' : 'Datos de muestra activos'}
                 </span>
               </div>
             </div>
@@ -1446,6 +1734,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* SUBTAB: MARCAS & GARANTÍAS B2B */}
       {subTab === 'warranties' && <BrandWarrantiesTab />}
 
+      {/* SUBTAB: QUEJAS & CRM */}
+      {subTab === 'complaints' && <ComplaintsAndCampaignsTab mode="complaints" isStaffView={true} />}
+
       {/* Modal Ver Integrante */}
       {viewingStaff && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/85 backdrop-blur-xs p-4">
@@ -1541,6 +1832,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="mechanic">Mecánico / Técnico</option>
                     <option value="reception">Recepción / Asesor</option>
                     <option value="warehouse">Almacén / Refacciones</option>
+                    <option value="brand_control">Control de Marcas</option>
                     <option value="admin">Administrador</option>
                   </select>
                 </div>
@@ -1582,6 +1874,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) => setEditStaffSpecialty(e.target.value)}
                     placeholder="Mantenimiento 4T, Frenos ABS..."
                     className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Sueldo Base ($ MXN)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editStaffBaseSalary}
+                    onChange={(e) => setEditStaffBaseSalary(Number(e.target.value))}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Frecuencia Nómina</label>
+                  <select
+                    value={editStaffFreq}
+                    onChange={(e) => setEditStaffFreq(e.target.value as any)}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
+                  >
+                    <option value="semanal">Semanal</option>
+                    <option value="quincenal">Quincenal</option>
+                    <option value="mensual">Mensual</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">NSS (IMSS)</label>
+                  <input
+                    type="text"
+                    value={editStaffNss}
+                    onChange={(e) => setEditStaffNss(e.target.value)}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">CURP</label>
+                  <input
+                    type="text"
+                    value={editStaffCurp}
+                    onChange={(e) => setEditStaffCurp(e.target.value.toUpperCase())}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs font-mono uppercase text-[#010101]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Cuenta Bancaria / CLABE</label>
+                  <input
+                    type="text"
+                    value={editStaffBank}
+                    onChange={(e) => setEditStaffBank(e.target.value)}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
                   />
                 </div>
               </div>
@@ -1754,6 +2095,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     : confirmDbAction === 'sample'
                     ? 'Borrar Datos de Muestra'
                     : 'Vaciar Todo Permanentemente'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmación Inline para Eliminaciones */}
+      {confirmItemDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#010101] px-5 py-3.5 text-white flex items-center justify-between">
+              <h3 className="font-bold text-sm">Confirmar Eliminación</h3>
+              <button
+                onClick={() => setConfirmItemDelete(null)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-700">
+                ¿Confirmas eliminar permanentemente <strong className="text-[#010101]">{confirmItemDelete.label}</strong>?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmItemDelete(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmItemDelete.type === 'staff') deleteStaff(confirmItemDelete.id);
+                    else if (confirmItemDelete.type === 'order') deleteServiceOrder(confirmItemDelete.id);
+                    else if (confirmItemDelete.type === 'profeco') deleteProfecoContract(confirmItemDelete.id);
+                    showToast(`${confirmItemDelete.label} eliminado.`, 'info');
+                    setConfirmItemDelete(null);
+                  }}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-red-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  Sí, Eliminar
                 </button>
               </div>
             </div>
