@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS workshop_settings (
 -- Migración idempotente para bases existentes (no borra datos actuales)
 ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS fixed_assets_value NUMERIC(14, 2) DEFAULT 0;
 ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS role_pin_hashes JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS sample_data_cleared BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- ============================================================================
 -- 2. PERSONAL, USUARIOS Y COMISIONES
@@ -164,6 +165,11 @@ CREATE TABLE IF NOT EXISTS inventory (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Migración idempotente de columnas adicionales de inventario
+ALTER TABLE inventory ADD COLUMN IF NOT EXISTS departamento VARCHAR(100) DEFAULT 'Refacciones';
+ALTER TABLE inventory ADD COLUMN IF NOT EXISTS unidad VARCHAR(50) DEFAULT 'PZA';
+ALTER TABLE inventory ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- ============================================================================
 -- 6. ÓRDENES DE SERVICIO (KANBAN, CHECK-IN, COTIZACIÓN, CRONÓMETRO)
 -- ============================================================================
@@ -212,6 +218,15 @@ CREATE TABLE IF NOT EXISTS service_orders (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Migración idempotente de columnas adicionales de órdenes de servicio
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS estimated_total NUMERIC(12, 2);
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS service_type TEXT;
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS brand_warranty_folio TEXT;
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS is_warranty_reentry BOOLEAN DEFAULT FALSE;
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS promised_delivery_date TEXT;
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS additional_findings JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- ============================================================================
 -- 7. CONTRATOS DE ADHESIÓN PROFECO
@@ -918,12 +933,302 @@ BEGIN
 END;
 $$;
 
+-- ============================================================================
+-- FUNCIONES RPC AISLADAS PARA PORTAL CLIENTE (CERO EXPOSICIÓN DE OTROS DATOS)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.client_lookup_order(
+    p_token TEXT,
+    p_query TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller staff%ROWTYPE;
+    v_raw TEXT := TRIM(COALESCE(p_query, ''));
+    v_norm TEXT := REGEXP_REPLACE(LOWER(v_raw), '[^a-z0-9]', '', 'g');
+    v_digits TEXT := REGEXP_REPLACE(v_raw, '[^0-9]', '', 'g');
+    v_order service_orders%ROWTYPE;
+    v_history JSONB := '[]'::jsonb;
+    v_complaints JSONB := '[]'::jsonb;
+    v_workshop JSONB := '{}'::jsonb;
+BEGIN
+    SELECT s.* INTO v_caller
+    FROM staff_sessions sess
+    JOIN staff s ON s.id = sess.staff_id
+    WHERE sess.token = p_token AND sess.expires_at > NOW() AND s.active = TRUE
+    LIMIT 1;
+
+    IF NOT FOUND OR v_caller.role NOT IN ('client', 'admin') THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Sesión inválida o sin permiso para el Portal Cliente.');
+    END IF;
+
+    SELECT jsonb_build_object(
+        'workshopName', ws.workshop_name,
+        'address', COALESCE(ws.address, ''),
+        'phone', COALESCE(ws.phone, ''),
+        'whatsapp', COALESCE(ws.whatsapp, ''),
+        'email', COALESCE(ws.email, ''),
+        'logoUrl', COALESCE(ws.logo_url, ''),
+        'currencySymbol', COALESCE(ws.currency_symbol, '$'),
+        'taxPercentage', COALESCE(ws.tax_percentage, 16),
+        'warrantyPolicy', COALESCE(ws.warranty_policy, ''),
+        'profecoRegistrationNumber', COALESCE(ws.profeco_registration_number, '5126-2025'),
+        'profecoScheduleAttention', COALESCE(ws.profeco_schedule_attention, '')
+    ) INTO v_workshop
+    FROM workshop_settings ws
+    WHERE ws.id = 'default'
+    LIMIT 1;
+
+    IF LENGTH(v_norm) < 3 THEN
+        RETURN jsonb_build_object(
+            'ok', false,
+            'error', 'Ingresa un folio completo (ej. OS-1001), placa exacta, VIN o teléfono a 10 dígitos.'
+        );
+    END IF;
+
+    SELECT * INTO v_order
+    FROM service_orders so
+    WHERE
+        LOWER(so.id) = LOWER(v_raw)
+        OR LOWER('os-' || so.order_number::TEXT) = LOWER(v_raw)
+        OR (v_digits <> '' AND LOWER(v_raw) ~ '^(os-?)?[0-9]+$' AND so.order_number::TEXT = v_digits)
+        OR (
+            COALESCE(so.motorcycle_info->>'plate', '') <> ''
+            AND REGEXP_REPLACE(LOWER(so.motorcycle_info->>'plate'), '[^a-z0-9]', '', 'g') = v_norm
+        )
+        OR (
+            LENGTH(v_norm) >= 6
+            AND COALESCE(so.motorcycle_info->>'vin', '') <> ''
+            AND REGEXP_REPLACE(LOWER(so.motorcycle_info->>'vin'), '[^a-z0-9]', '', 'g') = v_norm
+        )
+        OR (
+            LENGTH(v_digits) >= 10
+            AND LENGTH(REGEXP_REPLACE(COALESCE(so.customer_phone, ''), '[^0-9]', '', 'g')) >= 10
+            AND RIGHT(REGEXP_REPLACE(COALESCE(so.customer_phone, ''), '[^0-9]', '', 'g'), 10) = RIGHT(v_digits, 10)
+        )
+    ORDER BY so.order_number DESC, so.created_at DESC
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'ok', true,
+            'found', false,
+            'order', NULL,
+            'history', '[]'::jsonb,
+            'complaints', '[]'::jsonb,
+            'workshop', COALESCE(v_workshop, '{}'::jsonb)
+        );
+    END IF;
+
+    SELECT COALESCE(jsonb_agg(to_jsonb(h) ORDER BY h.order_number DESC), '[]'::jsonb)
+    INTO v_history
+    FROM service_orders h
+    WHERE
+        (COALESCE(v_order.motorcycle_id, '') <> '' AND h.motorcycle_id = v_order.motorcycle_id)
+        OR (
+            COALESCE(v_order.motorcycle_info->>'plate', '') <> ''
+            AND REGEXP_REPLACE(LOWER(COALESCE(h.motorcycle_info->>'plate', '')), '[^a-z0-9]', '', 'g')
+              = REGEXP_REPLACE(LOWER(COALESCE(v_order.motorcycle_info->>'plate', '')), '[^a-z0-9]', '', 'g')
+        )
+        OR h.id = v_order.id;
+
+    SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.date DESC), '[]'::jsonb)
+    INTO v_complaints
+    FROM customer_complaints c
+    WHERE c.order_id = v_order.id;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'found', true,
+        'order', to_jsonb(v_order),
+        'history', v_history,
+        'complaints', v_complaints,
+        'workshop', COALESCE(v_workshop, '{}'::jsonb)
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.client_order_action(
+    p_token TEXT,
+    p_order_id TEXT,
+    p_action TEXT,
+    p_payload JSONB DEFAULT '{}'::jsonb
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller staff%ROWTYPE;
+    v_order service_orders%ROWTYPE;
+    v_tax_rate NUMERIC := 16;
+    v_items JSONB;
+    v_findings JSONB;
+    v_subtotal NUMERIC := 0;
+    v_tax NUMERIC := 0;
+    v_total NUMERIC := 0;
+    v_item_id TEXT;
+    v_finding_id TEXT;
+    v_finding JSONB;
+    v_stars INT;
+    v_comment TEXT;
+    v_cmp_id TEXT;
+    v_cmp customer_complaints%ROWTYPE;
+BEGIN
+    SELECT s.* INTO v_caller
+    FROM staff_sessions sess
+    JOIN staff s ON s.id = sess.staff_id
+    WHERE sess.token = p_token AND sess.expires_at > NOW() AND s.active = TRUE
+    LIMIT 1;
+
+    IF NOT FOUND OR v_caller.role NOT IN ('client', 'admin') THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Sesión inválida o sin permiso.');
+    END IF;
+
+    SELECT * INTO v_order FROM service_orders WHERE id = p_order_id LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Orden de servicio no encontrada.');
+    END IF;
+
+    SELECT COALESCE(tax_percentage, 16) INTO v_tax_rate FROM workshop_settings WHERE id = 'default' LIMIT 1;
+
+    IF p_action = 'toggle_item_approval' THEN
+        v_item_id := COALESCE(p_payload->>'itemId', '');
+        SELECT COALESCE(
+            jsonb_agg(
+                CASE
+                    WHEN elem->>'id' = v_item_id THEN
+                        jsonb_set(elem, '{approvedByClient}', to_jsonb(NOT COALESCE((elem->>'approvedByClient')::BOOLEAN, FALSE)), true)
+                    ELSE elem
+                END
+            ),
+            '[]'::jsonb
+        ) INTO v_items
+        FROM jsonb_array_elements(COALESCE(v_order.items, '[]'::jsonb)) elem;
+
+        SELECT COALESCE(SUM(CASE WHEN COALESCE((elem->>'approvedByClient')::BOOLEAN, FALSE) THEN COALESCE((elem->>'totalPrice')::NUMERIC, 0) ELSE 0 END), 0)
+        INTO v_subtotal
+        FROM jsonb_array_elements(v_items) elem;
+
+        v_tax := ROUND((v_subtotal * v_tax_rate) / 100.0, 2);
+        v_total := v_subtotal + v_tax;
+
+        UPDATE service_orders
+        SET items = v_items, subtotal = v_subtotal, tax = v_tax, total = v_total, updated_at = NOW()
+        WHERE id = v_order.id
+        RETURNING * INTO v_order;
+
+        RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
+
+    ELSIF p_action = 'approve_finding' THEN
+        v_finding_id := COALESCE(p_payload->>'findingId', '');
+        SELECT elem INTO v_finding
+        FROM jsonb_array_elements(COALESCE(v_order.additional_findings, '[]'::jsonb)) elem
+        WHERE elem->>'id' = v_finding_id
+        LIMIT 1;
+
+        IF v_finding IS NULL THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'Hallazgo adicional no encontrado.');
+        END IF;
+
+        SELECT COALESCE(
+            jsonb_agg(
+                CASE
+                    WHEN elem->>'id' = v_finding_id THEN
+                        elem || jsonb_build_object('approvedByClient', true, 'approvedAt', NOW())
+                    ELSE elem
+                END
+            ),
+            '[]'::jsonb
+        ) INTO v_findings
+        FROM jsonb_array_elements(COALESCE(v_order.additional_findings, '[]'::jsonb)) elem;
+
+        v_items := COALESCE(v_order.items, '[]'::jsonb);
+        IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_items) e WHERE e->>'id' = 'finding-item-' || v_finding_id) THEN
+            v_items := v_items || jsonb_build_array(
+                jsonb_build_object(
+                    'id', 'finding-item-' || v_finding_id,
+                    'description', 'Adicional aprobado: ' || COALESCE(v_finding->>'description', 'Reparación adicional'),
+                    'type', 'mano_de_obra',
+                    'quantity', 1,
+                    'unitPrice', COALESCE((v_finding->>'estimatedCost')::NUMERIC, 0),
+                    'totalPrice', COALESCE((v_finding->>'estimatedCost')::NUMERIC, 0),
+                    'approvedByClient', true
+                )
+            );
+        END IF;
+
+        SELECT COALESCE(SUM(CASE WHEN COALESCE((elem->>'approvedByClient')::BOOLEAN, FALSE) THEN COALESCE((elem->>'totalPrice')::NUMERIC, 0) ELSE 0 END), 0)
+        INTO v_subtotal
+        FROM jsonb_array_elements(v_items) elem;
+
+        v_tax := ROUND((v_subtotal * v_tax_rate) / 100.0, 2);
+        v_total := v_subtotal + v_tax;
+
+        UPDATE service_orders
+        SET additional_findings = v_findings, items = v_items, subtotal = v_subtotal, tax = v_tax, total = v_total, updated_at = NOW()
+        WHERE id = v_order.id
+        RETURNING * INTO v_order;
+
+        RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
+
+    ELSIF p_action = 'submit_rating' THEN
+        v_stars := GREATEST(1, LEAST(5, COALESCE((p_payload->>'stars')::INT, 5)));
+        v_comment := COALESCE(TRIM(p_payload->>'comment'), '');
+
+        UPDATE service_orders
+        SET satisfaction_rating = jsonb_build_object(
+                'stars', v_stars,
+                'comment', NULLIF(v_comment, ''),
+                'ratedAt', NOW()
+            ),
+            updated_at = NOW()
+        WHERE id = v_order.id
+        RETURNING * INTO v_order;
+
+        RETURN jsonb_build_object('ok', true, 'order', to_jsonb(v_order));
+
+    ELSIF p_action = 'submit_complaint' THEN
+        IF TRIM(COALESCE(p_payload->>'description', '')) = '' THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'Describe el motivo de tu comentario o queja.');
+        END IF;
+
+        v_cmp_id := 'cmp-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT;
+        INSERT INTO customer_complaints (
+            id, date, customer_id, customer_name, customer_phone,
+            order_id, type, description, status, is_sample
+        ) VALUES (
+            v_cmp_id,
+            TO_CHAR(NOW(), 'YYYY-MM-DD'),
+            v_order.customer_id,
+            v_order.customer_name,
+            v_order.customer_phone,
+            v_order.id,
+            COALESCE(NULLIF(p_payload->>'type', ''), 'atencion'),
+            TRIM(p_payload->>'description'),
+            'abierta',
+            FALSE
+        )
+        RETURNING * INTO v_cmp;
+
+        RETURN jsonb_build_object('ok', true, 'complaint', to_jsonb(v_cmp));
+    END IF;
+
+    RETURN jsonb_build_object('ok', false, 'error', 'Acción no soportada.');
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.authenticate_user(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.validate_session(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.logout_session(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_upsert_user_account(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_delete_user_account(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.update_own_profile(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.client_lookup_order(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.client_order_action(TEXT, TEXT, TEXT, JSONB) TO anon, authenticated;
 
 -- ============================================================================
 -- CUENTAS PERMANENTES DE ADMINISTRADOR (is_sample = FALSE — NUNCA SE BORRAN)

@@ -55,6 +55,8 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const ITEMS_PER_PAGE = 20;
 
   // New Item Modal
   const [showAddModal, setShowAddModal] = useState(false);
@@ -136,6 +138,22 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
       item.compatibleModels.some((m) => m.toLowerCase().includes(q))
     );
   });
+
+  const totalPages = Math.max(1, Math.ceil(filteredInventory.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (safePage - 1) * ITEMS_PER_PAGE;
+  const paginatedInventory = filteredInventory.slice(
+    pageStartIndex,
+    pageStartIndex + ITEMS_PER_PAGE
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedCategory]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
   const handleCreateItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -488,7 +506,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
-                {filteredInventory.map((item) => {
+                {paginatedInventory.map((item) => {
                   const isLow = item.stock <= item.minStock;
                   return (
                     <tr key={item.id} className="hover:bg-neutral-50 transition">
@@ -576,6 +594,39 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 })}
               </tbody>
             </table>
+
+            {filteredInventory.length > 0 && (
+              <div className="px-4 py-3 bg-[#F8F9FA] border-t border-neutral-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-neutral-600 font-medium">
+                  Mostrando <strong className="text-[#010101]">{pageStartIndex + 1}</strong> –{' '}
+                  <strong className="text-[#010101]">
+                    {Math.min(pageStartIndex + ITEMS_PER_PAGE, filteredInventory.length)}
+                  </strong>{' '}
+                  de <strong className="text-[#010101]">{filteredInventory.length}</strong> refacciones
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-300 bg-white text-[#010101] font-bold disabled:opacity-40 hover:bg-neutral-100 cursor-pointer"
+                  >
+                    Anterior
+                  </button>
+                  <span className="px-2.5 py-1 font-mono font-bold text-[#010101]">
+                    Página {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-300 bg-white text-[#010101] font-bold disabled:opacity-40 hover:bg-neutral-100 cursor-pointer"
+                  >
+                    Siguiente
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -654,38 +705,65 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {lowStockItems.map((item) => (
-              <div key={item.id} className="bg-white p-4 rounded-2xl border border-neutral-300 shadow-2xs space-y-3">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="font-mono text-[10px] font-bold text-[#DD040F]">{item.partNumber}</span>
-                    <h4 className="font-black text-sm text-[#010101]">{item.name}</h4>
-                    <p className="text-xs text-neutral-500">{item.brand} • {item.location}</p>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-mono font-bold bg-[#DD040F]/10 text-[#DD040F] border border-[#DD040F]/30">
-                    Stock: {item.stock} / Min: {item.minStock}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-neutral-100 text-xs">
-                  <span className="text-neutral-500">Sugerido pedir: {item.minStock * 2 - item.stock} pzas</span>
-                  <button
-                    onClick={() => {
-                      adjustInventoryStock(item.id, 5, {
-                        recordKardex: true,
-                        reason: 'Reposición rápida desde alerta mínimo',
-                        user: 'Almacén',
-                      });
-                      showToast(`+5 pzas recibidas de ${item.name} (registrado en Kardex).`, 'success');
-                    }}
-                    className="px-2.5 py-1 bg-[#010101] text-white rounded-lg text-[11px] font-bold hover:bg-neutral-800 transition cursor-pointer"
-                  >
-                    + Recibir 5 pzas
-                  </button>
-                </div>
-              </div>
-            ))}
+          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#010101] text-white font-bold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="p-3">Clave / Refacción</th>
+                  <th className="p-3">Marca / Ubicación</th>
+                  <th className="p-3 text-center">Stock / Mínimo</th>
+                  <th className="p-3 text-center">Sugerido Pedir</th>
+                  <th className="p-3 text-center">Acción Rápida</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200">
+                {lowStockItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-8 text-center text-neutral-400">
+                      No hay insumos en alerta de stock mínimo en este momento.
+                    </td>
+                  </tr>
+                ) : (
+                  lowStockItems.map((item) => (
+                    <tr key={item.id} className="hover:bg-neutral-50 transition">
+                      <td className="p-3">
+                        <span className="font-mono text-[10px] font-bold text-[#DD040F] block">
+                          {item.partNumber}
+                        </span>
+                        <strong className="text-[#010101] text-xs">{item.name}</strong>
+                      </td>
+                      <td className="p-3 text-neutral-600">
+                        <span className="font-semibold text-[#010101] block">{item.brand}</span>
+                        <span className="text-[10px] text-neutral-400">{item.location || 'Sin ubicación'}</span>
+                      </td>
+                      <td className="p-3 text-center">
+                        <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-[#DD040F]/10 text-[#DD040F] border border-[#DD040F]/30">
+                          {item.stock} / Min: {item.minStock}
+                        </span>
+                      </td>
+                      <td className="p-3 text-center font-mono font-bold text-[#010101]">
+                        {Math.max(1, item.minStock * 2 - item.stock)} pzas
+                      </td>
+                      <td className="p-3 text-center">
+                        <button
+                          onClick={() => {
+                            adjustInventoryStock(item.id, 5, {
+                              recordKardex: true,
+                              reason: 'Reposición rápida desde alerta mínimo',
+                              user: 'Almacén',
+                            });
+                            showToast(`+5 pzas recibidas de ${item.name} (registrado en Kardex).`, 'success');
+                          }}
+                          className="px-3 py-1.5 bg-[#010101] text-white rounded-lg text-[11px] font-bold hover:bg-neutral-800 transition cursor-pointer"
+                        >
+                          + Recibir 5 pzas
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

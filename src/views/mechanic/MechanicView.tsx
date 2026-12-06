@@ -482,14 +482,16 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteOrder(order)}
-                                  className="p-1.5 hover:bg-rose-50 rounded-lg text-rose-600 cursor-pointer"
-                                  title="Eliminar Orden"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {isAdminUser && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteOrder(order)}
+                                    className="p-1.5 hover:bg-rose-50 rounded-lg text-rose-600 cursor-pointer"
+                                    title="Eliminar Orden"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -617,14 +619,16 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteOrder(order)}
-                        className="p-1.5 rounded-xl bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] text-xs transition cursor-pointer"
-                        title="Eliminar orden"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isAdminUser && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteOrder(order)}
+                          className="p-1.5 rounded-xl bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] text-xs transition cursor-pointer"
+                          title="Eliminar orden"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -770,8 +774,9 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       {subTab === 'findings' && (
         <AdditionalFindingsAndReentriesTab
           mode="findings"
+          mechanicId={isLockedMechanic && authUser ? authUser.id : selectedMechanicId || undefined}
           mechanicName={activeMechanic?.fullName}
-          canApprove={false}
+          canApprove={isAdminUser}
           onViewOrder={(order) => setSelectedOrder(order)}
         />
       )}
@@ -780,8 +785,9 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
       {subTab === 'reentries' && (
         <AdditionalFindingsAndReentriesTab
           mode="reentries"
+          mechanicId={isLockedMechanic && authUser ? authUser.id : selectedMechanicId || undefined}
           mechanicName={activeMechanic?.fullName}
-          canApprove={false}
+          canApprove={isAdminUser}
           onViewOrder={(order) => setSelectedOrder(order)}
         />
       )}

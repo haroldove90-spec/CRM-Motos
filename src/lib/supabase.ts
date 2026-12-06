@@ -41,7 +41,8 @@ export function isValidSupabaseUrl(rawUrl: string): boolean {
  * Obtiene la configuración activa desde variables de entorno Vite o ajustes guardados.
  */
 export function getEnvSupabaseConfig(): SupabaseConfig {
-  const envUrl = (import.meta.env.VITE_SUPABASE_URL as string) || '';
+  const envUrl =
+    (import.meta.env.VITE_SUPABASE_URL as string) || 'https://pjhprgzbehjfxlkrujxm.supabase.co';
   const envKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string) || '';
   const envProjectId = (import.meta.env.VITE_SUPABASE_PROJECT_ID as string) || 'pjhprgzbehjfxlkrujxm';
   const envProjectName =
@@ -53,6 +54,17 @@ export function getEnvSupabaseConfig(): SupabaseConfig {
     url: normalizeSupabaseUrl(envUrl),
     apiKey: envKey.trim(),
   };
+}
+
+function parseSupabaseError(rawText: string, status: number, fallback: string): string {
+  if (!rawText) return fallback || `HTTP ${status}`;
+  try {
+    const parsed = JSON.parse(rawText);
+    const main = parsed.message || parsed.error || parsed.details || rawText;
+    return parsed.details && parsed.details !== main ? `${main} (${parsed.details})` : String(main);
+  } catch {
+    return rawText;
+  }
 }
 
 /**
@@ -113,7 +125,11 @@ export async function supabaseSelect<T = Record<string, unknown>>(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => res.statusText);
-      return { data: null, error: errText || `HTTP ${res.status}`, status: res.status };
+      return {
+        data: null,
+        error: parseSupabaseError(errText, res.status, res.statusText),
+        status: res.status,
+      };
     }
 
     const data = (await res.json()) as T[];
@@ -121,6 +137,63 @@ export async function supabaseSelect<T = Record<string, unknown>>(
   } catch (err: unknown) {
     return {
       data: null,
+      error: err instanceof Error ? err.message : String(err),
+      status: 0,
+    };
+  }
+}
+
+/**
+ * Descarga todos los registros de una tabla superando el límite de 1,000 filas por petición de PostgREST
+ * mediante paginación con cabeceras HTTP Range.
+ */
+export async function supabaseSelectAll<T = Record<string, unknown>>(
+  config: SupabaseConfig,
+  table: string,
+  query = 'select=*',
+  pageSize = 1000,
+  maxPages = 20
+): Promise<{ data: T[] | null; error: string | null; status: number }> {
+  const safeTable = encodeURIComponent(table);
+  const endpoint = `${config.url}/rest/v1/${safeTable}?${query}`;
+  const allRows: T[] = [];
+
+  try {
+    for (let page = 0; page < maxPages; page++) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: buildSupabaseHeaders(config.apiKey, {
+          'Range-Unit': 'items',
+          Range: `${from}-${to}`,
+        }),
+      });
+
+      if (res.status === 416) {
+        // Range Not Satisfiable significa que ya no hay más páginas
+        break;
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => res.statusText);
+        return {
+          data: allRows.length > 0 ? allRows : null,
+          error: parseSupabaseError(errText, res.status, res.statusText),
+          status: res.status,
+        };
+      }
+
+      const chunk = (await res.json()) as T[];
+      if (!Array.isArray(chunk) || chunk.length === 0) break;
+      allRows.push(...chunk);
+      if (chunk.length < pageSize) break;
+    }
+
+    return { data: allRows, error: null, status: 200 };
+  } catch (err: unknown) {
+    return {
+      data: allRows.length > 0 ? allRows : null,
       error: err instanceof Error ? err.message : String(err),
       status: 0,
     };
@@ -151,7 +224,11 @@ export async function supabaseUpsert(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => res.statusText);
-      return { ok: false, error: errText || `HTTP ${res.status}`, status: res.status };
+      return {
+        ok: false,
+        error: parseSupabaseError(errText, res.status, res.statusText),
+        status: res.status,
+      };
     }
 
     return { ok: true, error: null, status: res.status };
@@ -182,7 +259,11 @@ export async function supabaseDeleteWhere(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => res.statusText);
-      return { ok: false, error: errText || `HTTP ${res.status}`, status: res.status };
+      return {
+        ok: false,
+        error: parseSupabaseError(errText, res.status, res.statusText),
+        status: res.status,
+      };
     }
 
     return { ok: true, error: null, status: res.status };

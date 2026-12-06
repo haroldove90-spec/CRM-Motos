@@ -69,11 +69,15 @@ export const FinancesExpensesTab: React.FC = () => {
     .reduce((acc, w) => acc + w.totalToRecover, 0);
 
   const brandControlCollected = [
+    ...(brandControlData.vento || []),
     ...(brandControlData.dinamo || []),
+    ...(brandControlData.mb || []),
     ...(brandControlData.bds || []),
+    ...(brandControlData.veloci || []),
+    ...(brandControlData.carabela || []),
   ]
-    .filter((r) => r.cobrado === 'SI')
-    .reduce((acc, r) => acc + Number(r.cantidad || 0), 0);
+    .filter((r: any) => r.cobrado === 'SI' || r.pagado === 'SI')
+    .reduce((acc, r: any) => acc + Number(r.cantidad || 0), 0);
 
   const totalBrandIncome = warrantiesCollected + brandControlCollected;
 

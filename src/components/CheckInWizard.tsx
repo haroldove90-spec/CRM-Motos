@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCRM } from '../context/CRMContext';
 import {
   Customer,
@@ -29,6 +29,8 @@ import { ProfecoContractFormModal } from './ProfecoContractFormModal';
 
 interface CheckInWizardProps {
   onOrderCreated?: (order: ServiceOrder) => void;
+  initialCustomerId?: string;
+  initialMotorcycleId?: string;
 }
 
 const INVENTORY_KEYS: { key: keyof MotoInventoryItemState; label: string }[] = [
@@ -60,7 +62,11 @@ const SERVICE_ACTIVITIES_LIST: { key: keyof ServiceActivitiesState; label: strin
   { key: 'verificacionElectrica', label: 'Verificación eléctrica (carga de batería, luces, claxon)' },
 ];
 
-export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) => {
+export const CheckInWizard: React.FC<CheckInWizardProps> = ({
+  onOrderCreated,
+  initialCustomerId,
+  initialMotorcycleId,
+}) => {
   const {
     customers,
     motorcycles,
@@ -183,6 +189,37 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({ onOrderCreated }) 
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
   const customerMotorcycles = motorcycles.filter((m) => m.customerId === selectedCustomerId);
+
+  useEffect(() => {
+    if (!initialCustomerId && !initialMotorcycleId) return;
+    const moto = initialMotorcycleId
+      ? motorcycles.find((m) => m.id === initialMotorcycleId)
+      : undefined;
+    const custId = initialCustomerId || moto?.customerId || '';
+    const cust = custId ? customers.find((c) => c.id === custId) : undefined;
+    if (cust) {
+      setIsNewClient(false);
+      setSelectedCustomerId(cust.id);
+      setClientName(cust.fullName);
+      setClientPhone(cust.phone);
+      setClientEmail(cust.email || '');
+    }
+    const targetMoto =
+      moto ||
+      (cust ? motorcycles.find((m) => m.customerId === cust.id) : undefined);
+    if (targetMoto) {
+      setIsNewMoto(false);
+      setSelectedMotoId(targetMoto.id);
+      setMotoBrand(targetMoto.brand);
+      setMotoModel(targetMoto.model);
+      setMotoYear(targetMoto.year);
+      setMotoPlate(targetMoto.plate);
+      setMotoVin(targetMoto.vin);
+      setMotoMileage(targetMoto.currentMileage);
+      if (targetMoto.displacement) setMotoDisplacement(targetMoto.displacement);
+      if (targetMoto.color) setMotoColor(targetMoto.color);
+    }
+  }, [initialCustomerId, initialMotorcycleId, customers, motorcycles]);
 
   // Handle inventory check change
   const handleInventoryChange = (key: keyof MotoInventoryItemState, val: 'si' | 'no' | 'roto_danado') => {

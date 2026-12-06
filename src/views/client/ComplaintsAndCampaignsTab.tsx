@@ -17,6 +17,8 @@ interface ComplaintsAndCampaignsProps {
   mode: 'complaints' | 'campaigns';
   matchedOrder?: ServiceOrder | null;
   scopedOrder?: ServiceOrder | null;
+  scopedComplaints?: CustomerComplaint[];
+  onSubmitScopedComplaint?: (type: CustomerComplaint['type'], description: string) => Promise<boolean>;
   isStaffView?: boolean;
 }
 
@@ -24,6 +26,8 @@ export const ComplaintsAndCampaignsTab: React.FC<ComplaintsAndCampaignsProps> = 
   mode,
   matchedOrder,
   scopedOrder,
+  scopedComplaints,
+  onSubmitScopedComplaint,
   isStaffView = false,
 }) => {
   const {
@@ -77,8 +81,8 @@ export const ComplaintsAndCampaignsTab: React.FC<ComplaintsAndCampaignsProps> = 
 
   // PRIVACY: Client portal sees ONLY complaints belonging to their active matched order/customer
   const visibleComplaints = useMemo(() => {
-    let list = complaints;
-    if (!isStaffView) {
+    let list = scopedComplaints ?? complaints;
+    if (!isStaffView && !scopedComplaints) {
       if (!activeOrder) return [];
       const orderPhone = normalizeDigits(activeOrder.customerPhone);
       list = complaints.filter((c) => {
@@ -92,7 +96,7 @@ export const ComplaintsAndCampaignsTab: React.FC<ComplaintsAndCampaignsProps> = 
       list = list.filter((c) => c.status === statusFilter);
     }
     return list;
-  }, [complaints, isStaffView, activeOrder, statusFilter]);
+  }, [scopedComplaints, complaints, isStaffView, activeOrder, statusFilter]);
 
   const openCount = useMemo(
     () => (isStaffView ? complaints : visibleComplaints).filter((c) => c.status !== 'resuelta').length,
@@ -113,7 +117,7 @@ export const ComplaintsAndCampaignsTab: React.FC<ComplaintsAndCampaignsProps> = 
     }
   };
 
-  const handleRegisterComplaint = (e: React.FormEvent) => {
+  const handleRegisterComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!complaintDesc.trim()) return;
 
@@ -122,15 +126,20 @@ export const ComplaintsAndCampaignsTab: React.FC<ComplaintsAndCampaignsProps> = 
         showToast('Primero consulta tu orden con tu placa o folio para enviar una queja.', 'error');
         return;
       }
-      addComplaint({
-        customerId: activeOrder.customerId,
-        customerName: activeOrder.customerName,
-        customerPhone: activeOrder.customerPhone,
-        orderId: activeOrder.id,
-        type: complaintType,
-        description: complaintDesc.trim(),
-        status: 'abierta',
-      });
+      if (onSubmitScopedComplaint) {
+        const ok = await onSubmitScopedComplaint(complaintType, complaintDesc.trim());
+        if (!ok) return;
+      } else {
+        addComplaint({
+          customerId: activeOrder.customerId,
+          customerName: activeOrder.customerName,
+          customerPhone: activeOrder.customerPhone,
+          orderId: activeOrder.id,
+          type: complaintType,
+          description: complaintDesc.trim(),
+          status: 'abierta',
+        });
+      }
     } else {
       const ord = orders.find((o) => o.id === staffOrderId);
       const finalName = staffCustomerName.trim() || ord?.customerName || '';

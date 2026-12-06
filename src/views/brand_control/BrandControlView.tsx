@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useCRM } from '../../context/CRMContext';
 import {
   BrandControlKey,
@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Download,
+  Upload,
   Eye,
   Edit2,
   Trash2,
@@ -152,6 +153,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
 
   // Form State
   const [formData, setFormData] = useState<any>({});
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentBrandConfig = BRANDS.find((b) => b.key === activeBrand) || BRANDS[0];
   const records: any[] = (brandControlData[activeBrand] || []) as any[];
@@ -194,6 +196,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         ventonet: 'SI',
         facturado: 'NO',
         pagado: 'NO',
+        cantidad: 0,
         estados: 'AUT. PENDIENTE',
       });
     } else if (activeBrand === 'dinamo') {
@@ -223,6 +226,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         garantia: false,
         estado: 'AUTORIZADO',
         folioPCobro: '',
+        cantidad: 0,
         facturado: 'NO',
         pagado: 'NO',
       });
@@ -248,6 +252,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         garantia: false,
         facturado: 'NO',
         cobrado: 'NO',
+        cantidad: 0,
         modelo: 'RAZZER 250',
       });
     } else if (activeBrand === 'carabela') {
@@ -259,6 +264,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         garantia: true,
         facturado: 'NO',
         cobrado: 'NO',
+        cantidad: 0,
         modelo: 'MILESTONE 150',
       });
     }
@@ -307,6 +313,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         VENTONET: r.ventonet || 'NO',
         FACTURADO: r.facturado || 'NO',
         PAGADO: r.pagado || 'NO',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         ESTADOS: r.estados || '',
       }));
     } else if (activeBrand === 'dinamo') {
@@ -321,7 +328,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         'SERVICIO PREPAGADO': r.servicioPrepagado ? 'X' : '',
         GESTOR: r.gestor || '',
         FACTURADO: r.facturado || 'NO',
-        CANTIDAD: r.cantidad ? `$${Number(r.cantidad).toFixed(2)}` : '',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         'NUMERO FACTURA': r.numeroFactura || '',
         COBRADO: r.cobrado || 'NO',
       }));
@@ -336,6 +343,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         GARANTIA: r.garantia ? 'X' : '',
         ESTADO: r.estado || '',
         'FOLIO P COBRO': r.folioPCobro || '',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         FACTURADO: r.facturado || 'NO',
         PAGADO: r.pagado || 'NO',
       }));
@@ -348,27 +356,31 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         ACTIVADO: r.activado ? 'X' : '',
         GARANTIA: r.garantia ? 'X' : '',
         FACTURADO: r.facturado || 'NO',
-        CANTIDAD: r.cantidad ? `$${Number(r.cantidad).toFixed(2)}` : '',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         'NUMERO DE FACTURA': r.numeroDeFactura || '',
         COBRADO: r.cobrado || 'NO',
       }));
     } else if (activeBrand === 'veloci') {
       rowsToExport = filteredRecords.map((r: any) => ({
         VIN: r.vin || '',
+        MODELO: r.modelo || '',
         FECHA: r.fecha || '',
         ARMADO: r.armado ? 'X' : '',
         ACTIVADO: r.activado ? 'X' : '',
         GARANTIA: r.garantia ? 'X' : '',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         FACTURADO: r.facturado || 'NO',
         COBRADO: r.cobrado || 'NO',
       }));
     } else if (activeBrand === 'carabela') {
       rowsToExport = filteredRecords.map((r: any) => ({
         VIN: r.vin || '',
+        MODELO: r.modelo || '',
         FECHA: r.fecha || '',
         ARMADO: r.armado ? 'X' : '',
         ACTIVADO: r.activado ? 'X' : '',
         GARANTIA: r.garantia ? 'X' : '',
+        CANTIDAD: r.cantidad ? Number(r.cantidad) : 0,
         FACTURADO: r.facturado || 'NO',
         COBRADO: r.cobrado || 'NO',
       }));
@@ -382,6 +394,168 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
       `Control_Marcas_${activeBrand.toUpperCase()}_${new Date().toISOString().split('T')[0]}.xlsx`
     );
     showToast(`Archivo Excel de ${currentBrandConfig.name} exportado.`, 'success');
+  };
+
+  // EXCEL / CSV IMPORT for active brand
+  const handleImportFromExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        showToast('El archivo no contiene hojas válidas.', 'error');
+        return;
+      }
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[firstSheet], {
+        defval: '',
+      });
+      if (rawRows.length === 0) {
+        showToast('El archivo no tiene filas para importar.', 'error');
+        return;
+      }
+
+      const normKey = (row: Record<string, any>, candidates: string[]): string => {
+        const entries = Object.entries(row);
+        for (const cand of candidates) {
+          const hit = entries.find(
+            ([k]) =>
+              k
+                .trim()
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '') === cand
+          );
+          if (hit && hit[1] !== undefined && hit[1] !== null && String(hit[1]).trim() !== '') {
+            return String(hit[1]).trim();
+          }
+        }
+        return '';
+      };
+
+      const isMark = (val: string) => {
+        const v = val.trim().toUpperCase();
+        return v === 'X' || v === 'SI' || v === 'SÍ' || v === 'TRUE' || v === '1';
+      };
+
+      const parseYesNo = (val: string): 'SI' | 'NO' => {
+        const v = val.trim().toUpperCase();
+        return v === 'SI' || v === 'SÍ' || v === 'X' || v === 'TRUE' || v === '1' ? 'SI' : 'NO';
+      };
+
+      const parseAmount = (val: string): number => {
+        const cleaned = val.replace(/[^0-9.-]/g, '');
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? n : 0;
+      };
+
+      const today = new Date().toLocaleDateString('es-MX', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+
+      let importedCount = 0;
+      for (const row of rawRows) {
+        const vinOrChasis = normKey(row, ['vin', 'chasis', 'serie', 'vin / chasis']).toUpperCase();
+        const modelo = normKey(row, ['modelo', 'unidad']);
+        if (!vinOrChasis && !modelo) continue;
+
+        const fecha = normKey(row, ['fecha']) || today;
+        const cantidad = parseAmount(normKey(row, ['cantidad', 'importe', 'monto']));
+
+        if (activeBrand === 'vento') {
+          addBrandControlRecord('vento', {
+            vin: vinOrChasis,
+            ticket: normKey(row, ['ticket', 'folio']),
+            modelo,
+            fecha,
+            armado: isMark(normKey(row, ['armado'])),
+            activado: isMark(normKey(row, ['activado'])),
+            cotizacion: normKey(row, ['cotizacion']),
+            garantia: normKey(row, ['garantia']),
+            tienda: normKey(row, ['tienda', 'agencia']),
+            ventonet: parseYesNo(normKey(row, ['ventonet'])),
+            facturado: parseYesNo(normKey(row, ['facturado'])),
+            pagado: parseYesNo(normKey(row, ['pagado', 'cobrado'])),
+            cantidad,
+            estados: normKey(row, ['estados', 'estado']) || 'AUT. PENDIENTE',
+          });
+        } else if (activeBrand === 'dinamo') {
+          addBrandControlRecord('dinamo', {
+            chasis: vinOrChasis,
+            modelo,
+            fecha,
+            agencia: normKey(row, ['agencia', 'tienda']),
+            armado: isMark(normKey(row, ['armado'])),
+            activado: isMark(normKey(row, ['activado'])),
+            garantia: isMark(normKey(row, ['garantia'])),
+            servicioPrepagado: isMark(normKey(row, ['servicio prepagado', 'prepagado'])),
+            gestor: normKey(row, ['gestor']),
+            facturado: parseYesNo(normKey(row, ['facturado'])),
+            cantidad,
+            numeroFactura: normKey(row, ['numero factura', 'no factura', 'factura']),
+            cobrado: parseYesNo(normKey(row, ['cobrado', 'pagado'])),
+          });
+        } else if (activeBrand === 'mb') {
+          addBrandControlRecord('mb', {
+            vin: vinOrChasis,
+            fecha,
+            modelo,
+            tienda: normKey(row, ['tienda', 'agencia']),
+            armado: isMark(normKey(row, ['armado'])),
+            activado: isMark(normKey(row, ['activado'])),
+            garantia: isMark(normKey(row, ['garantia'])),
+            estado: normKey(row, ['estado', 'estados']) || 'AUTORIZADO',
+            folioPCobro: normKey(row, ['folio p cobro', 'folio cobro', 'folio']),
+            cantidad,
+            facturado: parseYesNo(normKey(row, ['facturado'])),
+            pagado: parseYesNo(normKey(row, ['pagado', 'cobrado'])),
+          });
+        } else if (activeBrand === 'bds') {
+          addBrandControlRecord('bds', {
+            vin: vinOrChasis,
+            modelo,
+            fecha,
+            armado: isMark(normKey(row, ['armado'])),
+            activado: isMark(normKey(row, ['activado'])),
+            garantia: isMark(normKey(row, ['garantia'])),
+            facturado: parseYesNo(normKey(row, ['facturado'])),
+            cantidad,
+            numeroDeFactura: normKey(row, ['numero de factura', 'numero factura', 'factura']),
+            cobrado: parseYesNo(normKey(row, ['cobrado', 'pagado'])),
+          });
+        } else {
+          addBrandControlRecord(activeBrand, {
+            vin: vinOrChasis,
+            modelo,
+            fecha,
+            armado: isMark(normKey(row, ['armado'])),
+            activado: isMark(normKey(row, ['activado'])),
+            garantia: isMark(normKey(row, ['garantia'])),
+            cantidad,
+            facturado: parseYesNo(normKey(row, ['facturado'])),
+            cobrado: parseYesNo(normKey(row, ['cobrado', 'pagado'])),
+          });
+        }
+        importedCount += 1;
+      }
+
+      if (importedCount === 0) {
+        showToast('No se detectaron filas con VIN/Chasis o Modelo válidos.', 'error');
+      } else {
+        showToast(
+          `${importedCount} registro(s) importados en ${currentBrandConfig.name} y sincronizados en Supabase.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('No se pudo leer el archivo Excel/CSV. Verifica el formato.', 'error');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   return (
@@ -403,8 +577,24 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
         </div>
 
         {/* Action buttons */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleImportFromExcel}
+            className="hidden"
+          />
           <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 text-[#010101] border border-neutral-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+          >
+            <Upload className="w-4 h-4 text-[#DD040F]" />
+            <span>Importar Excel / CSV</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportToExcel}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
           >
@@ -412,6 +602,7 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
             <span>Exportar en Excel (.xlsx)</span>
           </button>
           <button
+            type="button"
             onClick={handleOpenAddModal}
             className="flex items-center gap-1.5 px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
           >
@@ -1136,6 +1327,18 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                       </select>
                     </div>
                   </div>
+                  <div>
+                    <label className="block font-bold text-neutral-700 mb-1">IMPORTE / CANTIDAD A COBRAR ($ MXN)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={formData.cantidad ?? 0}
+                      onChange={(e) => setFormData({ ...formData, cantidad: Number(e.target.value) })}
+                      placeholder="0"
+                      className="w-full border border-neutral-300 rounded-lg p-2 font-bold font-mono"
+                    />
+                  </div>
                 </>
               )}
 
@@ -1391,7 +1594,19 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-neutral-700 mb-1">CANTIDAD ($ MXN)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={formData.cantidad ?? 0}
+                        onChange={(e) => setFormData({ ...formData, cantidad: Number(e.target.value) })}
+                        placeholder="0"
+                        className="w-full border border-neutral-300 rounded-lg p-2 font-bold font-mono"
+                      />
+                    </div>
                     <div>
                       <label className="block font-bold text-neutral-700 mb-1">FACTURADO</label>
                       <select
@@ -1603,7 +1818,19 @@ export const BrandControlView: React.FC<BrandControlViewProps> = ({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-neutral-700 mb-1">CANTIDAD ($ MXN)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={formData.cantidad ?? 0}
+                        onChange={(e) => setFormData({ ...formData, cantidad: Number(e.target.value) })}
+                        placeholder="0"
+                        className="w-full border border-neutral-300 rounded-lg p-2 font-bold font-mono"
+                      />
+                    </div>
                     <div>
                       <label className="block font-bold text-neutral-700 mb-1">FACTURADO</label>
                       <select

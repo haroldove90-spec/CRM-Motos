@@ -5,18 +5,20 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { Lock, User, Eye, EyeOff, AlertCircle, ShieldCheck, ArrowRight, Loader2 } from 'lucide-react';
 
 export const LoginView: React.FC = () => {
-  const { loginWithCredentials, settings, showToast } = useCRM();
+  const { loginWithCredentials, hasSupabaseConfig, settings, showToast } = useCRM();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [needsSchema, setNeedsSchema] = useState(false);
+  const [missingConfig, setMissingConfig] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setNeedsSchema(false);
+    setMissingConfig(false);
 
     if (!username.trim() || !password) {
       setErrorMsg('Ingresa tu usuario y contraseña para continuar.');
@@ -29,6 +31,7 @@ export const LoginView: React.FC = () => {
       if (!result.ok) {
         setErrorMsg(result.error || 'Usuario o contraseña incorrectos.');
         setNeedsSchema(Boolean(result.needsSchema));
+        setMissingConfig(Boolean(result.missingConfig));
       } else {
         showToast('Sesión iniciada correctamente.', 'success');
       }
@@ -72,7 +75,25 @@ export const LoginView: React.FC = () => {
 
           {/* Login Form */}
           <form onSubmit={handleSubmit} className="p-7 space-y-5">
-            {errorMsg && (
+            {(!hasSupabaseConfig || missingConfig) && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <p className="font-bold text-amber-900">
+                    Falta configurar las variables de Supabase en el servidor
+                  </p>
+                  <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                    En <strong>Vercel → Settings → Environment Variables</strong> (o en tu entorno), agrega estas dos variables y vuelve a desplegar (<strong>Redeploy</strong>):
+                  </p>
+                  <div className="bg-white/90 border border-amber-200 rounded-lg p-2 font-mono text-[10px] text-neutral-800 space-y-0.5 break-all">
+                    <div><strong>VITE_SUPABASE_URL</strong>=https://pjhprgzbehjfxlkrujxm.supabase.co</div>
+                    <div><strong>VITE_SUPABASE_PUBLISHABLE_KEY</strong>=&lt;tu_llave_sb_publishable&gt;</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {errorMsg && !missingConfig && (
               <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-[#DD040F] shrink-0 mt-0.5" />
                 <div className="space-y-1">

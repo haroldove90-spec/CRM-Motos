@@ -80,6 +80,10 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
   const [editOrder, setEditOrder] = useState<ServiceOrder | null>(null);
   const [ticketOrder, setTicketOrder] = useState<ServiceOrder | null>(null);
   const [whatsAppOrder, setWhatsAppOrder] = useState<ServiceOrder | null>(null);
+  const [checkinPreselect, setCheckinPreselect] = useState<{
+    customerId?: string;
+    motorcycleId?: string;
+  } | null>(null);
 
   // PROFECO Modals & Filters
   const [viewingProfecoContract, setViewingProfecoContract] = useState<ProfecoContract | null>(null);
@@ -256,7 +260,10 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
       {/* SUBTAB 1: NUEVA RECEPCIÓN (CHECKIN CON HOJA OFICIAL) */}
       {subTab === 'checkin' && (
         <CheckInWizard
+          initialCustomerId={checkinPreselect?.customerId}
+          initialMotorcycleId={checkinPreselect?.motorcycleId}
           onOrderCreated={(order) => {
+            setCheckinPreselect(null);
             setPdfOrder(order);
           }}
         />
@@ -794,82 +801,113 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
             </form>
           )}
 
-          {/* Customers Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {filteredCustomers.map((c) => {
-              const custMotos = motorcycles.filter((m) => m.customerId === c.id);
-              const custOrders = orders.filter((o) => o.customerId === c.id);
-              return (
-                <div key={c.id} className="bg-white p-4 rounded-2xl border border-neutral-300 shadow-2xs space-y-3">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h4 className="font-extrabold text-sm text-[#010101]">{c.fullName}</h4>
-                      <p className="text-xs text-neutral-500 font-mono mt-0.5">{c.phone}</p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-[#010101] text-[10px] font-bold">
-                        {custMotos.length} Moto(s)
-                      </span>
-                      <button
-                        onClick={() => {
-                          setEditingCustomer(c);
-                          setNewCustName(c.fullName);
-                          setNewCustPhone(c.phone);
-                          setNewCustEmail(c.email || '');
-                          setNewCustAddress(c.address || '');
-                        }}
-                        className="p-1 rounded text-neutral-400 hover:text-[#010101]"
-                        title="Editar cliente"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteCustomer(c.id, c.fullName)}
-                        className="p-1 rounded text-neutral-400 hover:text-[#DD040F]"
-                        title="Eliminar cliente"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 text-xs text-neutral-600">
-                    {c.email && (
-                      <div className="flex items-center gap-1.5">
-                        <Mail className="w-3.5 h-3.5 text-neutral-400" />
-                        <span className="truncate">{c.email}</span>
-                      </div>
-                    )}
-                    {c.address && (
-                      <p className="text-[11px] text-neutral-400 truncate">{c.address}</p>
-                    )}
-                  </div>
-
-                  {/* Motorcycles tag */}
-                  <div className="pt-2 border-t border-neutral-100 flex flex-wrap gap-1.5">
-                    {custMotos.map((m) => (
-                      <span
-                        key={m.id}
-                        className="px-2 py-0.5 bg-[#010101] text-white rounded text-[10px] font-bold font-mono"
-                      >
-                        {m.brand} {m.model} ({m.plate})
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* Orders stats & action */}
-                  <div className="flex items-center justify-between pt-1 text-[11px] text-neutral-500">
-                    <span>{custOrders.length} Órdenes registradas</span>
-                    <button
-                      onClick={() => setSubTab('checkin')}
-                      className="font-bold text-[#DD040F] hover:underline"
-                    >
-                      + Nueva Hoja OS
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+          {/* Customers Horizontal Table */}
+          <div className="bg-white rounded-2xl border border-neutral-300 shadow-2xs overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#010101] text-white font-bold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="p-3">Cliente</th>
+                  <th className="p-3">Contacto / Dirección</th>
+                  <th className="p-3">Motocicletas</th>
+                  <th className="p-3 text-center">Órdenes</th>
+                  <th className="p-3 text-center w-48">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200">
+                {filteredCustomers.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-8 text-center text-neutral-400">
+                      No se encontraron clientes registrados con ese filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCustomers.map((c) => {
+                    const custMotos = motorcycles.filter((m) => m.customerId === c.id);
+                    const custOrders = orders.filter((o) => o.customerId === c.id);
+                    return (
+                      <tr key={c.id} className="hover:bg-neutral-50 transition">
+                        <td className="p-3">
+                          <strong className="text-[#010101] block text-xs">{c.fullName}</strong>
+                          <span className="font-mono text-[11px] text-neutral-500">{c.phone}</span>
+                        </td>
+                        <td className="p-3 text-neutral-600">
+                          {c.email && (
+                            <div className="flex items-center gap-1.5">
+                              <Mail className="w-3 h-3 text-neutral-400 shrink-0" />
+                              <span className="truncate max-w-[220px]">{c.email}</span>
+                            </div>
+                          )}
+                          {c.address && (
+                            <p className="text-[11px] text-neutral-400 truncate max-w-[240px]">
+                              {c.address}
+                            </p>
+                          )}
+                          {!c.email && !c.address && <span className="text-neutral-400">—</span>}
+                        </td>
+                        <td className="p-3">
+                          <div className="flex flex-wrap gap-1">
+                            {custMotos.length === 0 ? (
+                              <span className="text-[11px] text-neutral-400">Sin unidades</span>
+                            ) : (
+                              custMotos.map((m) => (
+                                <span
+                                  key={m.id}
+                                  className="px-2 py-0.5 bg-[#010101] text-white rounded text-[10px] font-bold font-mono"
+                                >
+                                  {m.brand} {m.model} ({m.plate})
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3 text-center font-mono font-bold text-[#010101]">
+                          {custOrders.length}
+                        </td>
+                        <td className="p-3 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCheckinPreselect({
+                                  customerId: c.id,
+                                  motorcycleId: custMotos[0]?.id,
+                                });
+                                handleTabChange('checkin');
+                              }}
+                              className="px-2.5 py-1 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-lg text-[11px] font-bold transition cursor-pointer"
+                            >
+                              + Nueva Hoja OS
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCustomer(c);
+                                setNewCustName(c.fullName);
+                                setNewCustPhone(c.phone);
+                                setNewCustEmail(c.email || '');
+                                setNewCustAddress(c.address || '');
+                              }}
+                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-[#010101] cursor-pointer"
+                              title="Editar cliente"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomer(c.id, c.fullName)}
+                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-500 hover:text-[#DD040F] cursor-pointer"
+                              title="Eliminar cliente"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
@@ -958,76 +996,112 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
             </form>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {motorcycles.map((m) => {
-              const owner = customers.find((c) => c.id === m.customerId);
-              const mOrders = orders.filter((o) => o.motorcycleId === m.id);
-              return (
-                <div key={m.id} className="bg-white p-4 rounded-2xl border border-neutral-300 shadow-2xs space-y-3">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#DD040F] block">
-                        {m.brand}
-                      </span>
-                      <h4 className="font-black text-base text-[#010101]">{m.model}</h4>
-                      <p className="text-xs text-neutral-500 font-mono">Año: {m.year} • {m.displacement}</p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="px-2.5 py-1 bg-[#010101] text-white font-mono font-bold text-xs rounded-lg">
-                        {m.plate}
-                      </span>
-                      <button
-                        onClick={() => {
-                          setEditingMotorcycle(m);
-                          setEditMotoBrand(m.brand);
-                          setEditMotoModel(m.model);
-                          setEditMotoYear(m.year);
-                          setEditMotoPlate(m.plate);
-                          setEditMotoVin(m.vin);
-                          setEditMotoMileage(m.currentMileage);
-                        }}
-                        className="p-1 text-neutral-400 hover:text-[#010101]"
-                        title="Editar moto"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteMotorcycle(m.id, m.model, m.plate)}
-                        className="p-1 text-neutral-400 hover:text-[#DD040F]"
-                        title="Eliminar moto"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="bg-[#F8F9FA] p-2.5 rounded-xl border border-neutral-100 space-y-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-neutral-400">Propietario:</span>
-                      <strong className="text-[#010101]">{owner?.fullName || 'Registrado'}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-neutral-400">Kilometraje:</span>
-                      <strong className="text-[#010101] font-mono">{m.currentMileage.toLocaleString()} km</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-neutral-400">VIN:</span>
-                      <span className="text-neutral-600 font-mono text-[10px]">{m.vin}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-neutral-100">
-                    <span className="text-neutral-500 font-medium">{mOrders.length} servicios realizados</span>
-                    <button
-                      onClick={() => setSubTab('checkin')}
-                      className="px-2.5 py-1 bg-[#DD040F] text-white text-[11px] font-bold rounded-lg hover:bg-[#b5030c] transition"
-                    >
-                      Ingresar a Taller
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+          {/* Motorcycles Horizontal Table */}
+          <div className="bg-white rounded-2xl border border-neutral-300 shadow-2xs overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#010101] text-white font-bold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="p-3">Unidad (Marca / Modelo)</th>
+                  <th className="p-3">Placa / VIN</th>
+                  <th className="p-3">Propietario</th>
+                  <th className="p-3 text-right">Kilometraje</th>
+                  <th className="p-3 text-center">Servicios</th>
+                  <th className="p-3 text-center w-52">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200">
+                {motorcycles.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-8 text-center text-neutral-400">
+                      No hay motocicletas registradas aún.
+                    </td>
+                  </tr>
+                ) : (
+                  motorcycles.map((m) => {
+                    const owner = customers.find((c) => c.id === m.customerId);
+                    const mOrders = orders.filter((o) => o.motorcycleId === m.id);
+                    return (
+                      <tr key={m.id} className="hover:bg-neutral-50 transition">
+                        <td className="p-3">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#DD040F] block">
+                            {m.brand}
+                          </span>
+                          <strong className="text-[#010101] text-xs block">{m.model}</strong>
+                          <span className="text-[10px] text-neutral-500 font-mono">
+                            Año: {m.year} {m.displacement ? `• ${m.displacement}` : ''}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <span className="inline-block px-2 py-0.5 bg-[#010101] text-white font-mono font-bold text-[11px] rounded">
+                            {m.plate || 'SIN-PLACA'}
+                          </span>
+                          <span className="block text-[10px] text-neutral-500 font-mono mt-1">
+                            VIN: {m.vin || 'N/A'}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <strong className="text-[#010101] block">
+                            {owner?.fullName || 'Propietario registrado'}
+                          </strong>
+                          {owner?.phone && (
+                            <span className="text-[10px] text-neutral-500 font-mono">
+                              {owner.phone}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right font-mono font-bold text-[#010101]">
+                          {m.currentMileage.toLocaleString()} km
+                        </td>
+                        <td className="p-3 text-center font-mono font-bold text-[#010101]">
+                          {mOrders.length}
+                        </td>
+                        <td className="p-3 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCheckinPreselect({
+                                  customerId: m.customerId,
+                                  motorcycleId: m.id,
+                                });
+                                handleTabChange('checkin');
+                              }}
+                              className="px-2.5 py-1 bg-[#DD040F] text-white text-[11px] font-bold rounded-lg hover:bg-[#b5030c] transition cursor-pointer"
+                            >
+                              Ingresar a Taller
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMotorcycle(m);
+                                setEditMotoBrand(m.brand);
+                                setEditMotoModel(m.model);
+                                setEditMotoYear(m.year);
+                                setEditMotoPlate(m.plate);
+                                setEditMotoVin(m.vin);
+                                setEditMotoMileage(m.currentMileage);
+                              }}
+                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-[#010101] cursor-pointer"
+                              title="Editar moto"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMotorcycle(m.id, m.model, m.plate)}
+                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-500 hover:text-[#DD040F] cursor-pointer"
+                              title="Eliminar moto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useCRM } from '../../context/CRMContext';
-import { ServiceOrder } from '../../types/crm';
+import { CustomerComplaint, ServiceOrder } from '../../types/crm';
 import { formatOrderFolio, getOrderPaidAmount, getOrderBalance } from '../../lib/security';
 import {
   Bike,
@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   X,
+  Loader2,
 } from 'lucide-react';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
 import { ComplaintsAndCampaignsTab } from './ComplaintsAndCampaignsTab';
@@ -28,14 +29,18 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
 }) => {
   const {
     authUser,
+    isAdminUser,
     orders,
     settings,
     toggleItemApproval,
     approveFinding,
     submitSatisfactionRating,
+    clientLookupOrder,
+    clientPerformOrderAction,
     showToast,
   } = useCRM();
   const [subTab, setSubTab] = useState<string>(activeModule);
+  const isIsolatedClient = authUser?.role === 'client';
 
   useEffect(() => {
     if (activeModule) {
@@ -46,25 +51,68 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
   // PRIVACY: Never pre-fill another customer's plate or fall back to orders[0].
   const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [remoteOrder, setRemoteOrder] = useState<ServiceOrder | null>(null);
+  const [remoteHistory, setRemoteHistory] = useState<ServiceOrder[]>([]);
+  const [remoteComplaints, setRemoteComplaints] = useState<CustomerComplaint[]>([]);
+  const [hasSearchedRemote, setHasSearchedRemote] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+
   const [ratingStars, setRatingStars] = useState(5);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
   const [pdfOrder, setPdfOrder] = useState<ServiceOrder | null>(null);
 
-  // Si el usuario autenticado es un cliente con teléfono registrado que coincide con una orden propia, ofrecer acceso rápido a su propia moto
-  const ownClientOrder = useMemo(() => {
-    if (!authUser || authUser.role !== 'client') return null;
-    const myDigits = (authUser.phone || '').replace(/[^0-9]/g, '').slice(-10);
-    if (myDigits.length < 10) return null;
-    return (
-      orders.find((o) => {
-        const orderDigits = (o.customerPhone || '').replace(/[^0-9]/g, '').slice(-10);
-        return orderDigits === myDigits;
-      }) || null
-    );
-  }, [authUser, orders]);
+  const ownPhoneDigits = useMemo(() => {
+    if (!authUser || authUser.role !== 'client') return '';
+    return (authUser.phone || '').replace(/[^0-9]/g, '').slice(-10);
+  }, [authUser]);
 
-  const matchedOrder = useMemo(() => {
+  const executeLookup = useCallback(
+    async (rawQuery: string) => {
+      const cleaned = rawQuery.trim();
+      setSearchTerm(cleaned);
+      setLookupError(null);
+
+      if (cleaned.length < 3) {
+        setRemoteOrder(null);
+        setRemoteHistory([]);
+        setRemoteComplaints([]);
+        setHasSearchedRemote(false);
+        return;
+      }
+
+      if (isIsolatedClient) {
+        setLookupLoading(true);
+        try {
+          const res = await clientLookupOrder(cleaned);
+          setHasSearchedRemote(true);
+          if (!res.ok) {
+            setLookupError(res.error || 'No se pudo consultar el estatus en el servidor.');
+            setRemoteOrder(null);
+            setRemoteHistory([]);
+            setRemoteComplaints([]);
+          } else if (res.found && res.order) {
+            setRemoteOrder(res.order);
+            setRemoteHistory(res.history || [res.order]);
+            setRemoteComplaints(res.complaints || []);
+          } else {
+            setRemoteOrder(null);
+            setRemoteHistory([]);
+            setRemoteComplaints([]);
+          }
+        } finally {
+          setLookupLoading(false);
+        }
+      }
+    },
+    [isIsolatedClient, clientLookupOrder]
+  );
+
+  // En modo Administrador (vista previa del portal) consulta en memoria local; en rol Cliente usa estrictamente la respuesta aislada del RPC
+  const localMatchedOrder = useMemo(() => {
+    if (isIsolatedClient) return null;
     const raw = searchTerm.trim();
     if (raw.length < 3) return null;
     const q = raw.toLowerCase();
@@ -87,11 +135,13 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
         return false;
       }) || null
     );
-  }, [orders, searchTerm]);
+  }, [isIsolatedClient, orders, searchTerm]);
+
+  const matchedOrder = isIsolatedClient ? remoteOrder : localMatchedOrder;
 
   const handleLookupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setSearchTerm(searchInput.trim());
+    void executeLookup(searchInput);
   };
 
   useEffect(() => {
@@ -102,13 +152,16 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
 
   const carnetOrders = useMemo(() => {
     if (!matchedOrder) return [];
+    if (isIsolatedClient) {
+      return remoteHistory.length > 0 ? remoteHistory : [matchedOrder];
+    }
     const plateLower = (matchedOrder.motorcycleInfo.plate || '').trim().toLowerCase();
     return orders.filter((o) => {
       if (plateLower && (o.motorcycleInfo.plate || '').trim().toLowerCase() === plateLower) return true;
       if (o.motorcycleId && matchedOrder.motorcycleId && o.motorcycleId === matchedOrder.motorcycleId) return true;
       return o.id === matchedOrder.id;
     });
-  }, [orders, matchedOrder]);
+  }, [isIsolatedClient, remoteHistory, orders, matchedOrder]);
 
   const STEPS: { status: ServiceOrder['status']; label: string; desc: string }[] = [
     { status: 'pendiente', label: '1. Check-in', desc: 'Ingreso al taller' },
@@ -133,16 +186,55 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
   const paidAmount = matchedOrder ? getOrderPaidAmount(matchedOrder) : 0;
   const remainingBalance = matchedOrder ? getOrderBalance(matchedOrder) : 0;
 
-  const handleRatingSubmit = (e: React.FormEvent) => {
+  const handleRatingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!matchedOrder) return;
+    if (isIsolatedClient) {
+      setActionBusy(true);
+      try {
+        const res = await clientPerformOrderAction(matchedOrder.id, 'submit_rating', {
+          stars: ratingStars,
+          comment: ratingComment,
+        });
+        if (!res.ok) {
+          showToast(res.error || 'No se pudo enviar tu calificación.', 'error');
+          return;
+        }
+        if (res.order) setRemoteOrder(res.order);
+        setRatingSubmitted(true);
+        showToast('¡Gracias por compartir tu calificación!', 'success');
+      } finally {
+        setActionBusy(false);
+      }
+      return;
+    }
     submitSatisfactionRating(matchedOrder.id, ratingStars, ratingComment);
     setRatingSubmitted(true);
     showToast('¡Gracias por compartir tu calificación!', 'success');
   };
 
-  const handleToggleItem = (itemId: string, nextApproved: boolean) => {
+  const handleToggleItem = async (itemId: string, nextApproved: boolean) => {
     if (!matchedOrder) return;
+    if (isIsolatedClient) {
+      setActionBusy(true);
+      try {
+        const res = await clientPerformOrderAction(matchedOrder.id, 'toggle_item_approval', {
+          itemId,
+        });
+        if (!res.ok) {
+          showToast(res.error || 'No se pudo actualizar el concepto.', 'error');
+          return;
+        }
+        if (res.order) setRemoteOrder(res.order);
+        showToast(
+          nextApproved ? 'Concepto autorizado en tu presupuesto.' : 'Concepto marcado como rechazado.',
+          nextApproved ? 'success' : 'info'
+        );
+      } finally {
+        setActionBusy(false);
+      }
+      return;
+    }
     toggleItemApproval(matchedOrder.id, itemId, nextApproved);
     showToast(
       nextApproved ? 'Concepto autorizado en tu presupuesto.' : 'Concepto marcado como rechazado.',
@@ -150,10 +242,46 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
     );
   };
 
-  const handleApproveFinding = (findingId: string) => {
+  const handleApproveFinding = async (findingId: string) => {
     if (!matchedOrder) return;
+    if (isIsolatedClient) {
+      setActionBusy(true);
+      try {
+        const res = await clientPerformOrderAction(matchedOrder.id, 'approve_finding', {
+          findingId,
+        });
+        if (!res.ok) {
+          showToast(res.error || 'No se pudo autorizar el trabajo adicional.', 'error');
+          return;
+        }
+        if (res.order) setRemoteOrder(res.order);
+        showToast('Trabajo adicional autorizado y sumado al presupuesto.', 'success');
+      } finally {
+        setActionBusy(false);
+      }
+      return;
+    }
     approveFinding(matchedOrder.id, findingId, true);
     showToast('Trabajo adicional autorizado y sumado al presupuesto.', 'success');
+  };
+
+  const handleClientComplaintSubmit = async (
+    type: CustomerComplaint['type'],
+    description: string
+  ): Promise<boolean> => {
+    if (!matchedOrder) return false;
+    const res = await clientPerformOrderAction(matchedOrder.id, 'submit_complaint', {
+      type,
+      description,
+    });
+    if (!res.ok) {
+      showToast(res.error || 'No se pudo registrar tu reporte.', 'error');
+      return false;
+    }
+    if (res.complaint) {
+      setRemoteComplaints((prev) => [res.complaint!, ...prev]);
+    }
+    return true;
   };
 
   return (
@@ -176,15 +304,15 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {ownClientOrder && !matchedOrder && (
+            {ownPhoneDigits.length >= 10 && !matchedOrder && (
               <button
                 type="button"
                 onClick={() => {
-                  const key = ownClientOrder.motorcycleInfo.plate || formatOrderFolio(ownClientOrder);
-                  setSearchInput(key);
-                  setSearchTerm(key);
+                  setSearchInput(ownPhoneDigits);
+                  void executeLookup(ownPhoneDigits);
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-[#010101] hover:bg-neutral-200 text-xs font-bold transition cursor-pointer"
+                disabled={lookupLoading}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-[#010101] hover:bg-neutral-200 text-xs font-bold transition cursor-pointer disabled:opacity-60"
               >
                 <Bike className="w-3.5 h-3.5 text-[#DD040F]" />
                 <span>Ver Mi Moto</span>
@@ -212,7 +340,9 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                 value={searchInput}
                 onChange={(e) => {
                   setSearchInput(e.target.value);
-                  setSearchTerm(e.target.value);
+                  if (!isIsolatedClient) {
+                    setSearchTerm(e.target.value);
+                  }
                 }}
                 className="w-full px-4 py-2.5 pl-10 pr-9 bg-[#141414] border border-neutral-700 rounded-xl text-white text-xs sm:text-sm font-mono placeholder:text-neutral-500 focus:outline-hidden focus:border-[#DD040F]"
               />
@@ -223,6 +353,11 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                   onClick={() => {
                     setSearchInput('');
                     setSearchTerm('');
+                    setRemoteOrder(null);
+                    setRemoteHistory([]);
+                    setRemoteComplaints([]);
+                    setHasSearchedRemote(false);
+                    setLookupError(null);
                   }}
                   className="absolute right-2.5 top-2.5 p-0.5 text-neutral-400 hover:text-white cursor-pointer"
                   title="Limpiar consulta"
@@ -233,15 +368,29 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
             </div>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+              disabled={lookupLoading}
+              className="px-5 py-2.5 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-extrabold transition cursor-pointer shrink-0 flex items-center justify-center gap-1.5 disabled:opacity-60"
             >
-              Consultar Estatus
+              {lookupLoading ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Buscando...</span>
+                </>
+              ) : (
+                <span>Consultar Estatus</span>
+              )}
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#AAA8A9]">
             <Lock className="w-3 h-3 text-[#DD040F]" />
-            <span>Consulta 100% privada: únicamente se muestra la motocicleta que coincida exactamente con tu Placa, Folio, VIN o Teléfono.</span>
+            <span>
+              Consulta 100% privada: únicamente se muestra la motocicleta que coincida exactamente con tu Placa, Folio, VIN o Teléfono.
+              {isAdminUser ? ' (Modo vista previa de Administrador)' : ''}
+            </span>
           </div>
+          {lookupError && (
+            <p className="text-[11px] text-amber-300 font-semibold">{lookupError}</p>
+          )}
         </form>
       </div>
 
@@ -472,9 +621,10 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
 
                       <button
                         type="submit"
-                        className="px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white font-bold text-xs rounded-xl transition cursor-pointer"
+                        disabled={actionBusy}
+                        className="px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-60"
                       >
-                        Enviar Calificación
+                        {actionBusy ? 'Enviando...' : 'Enviar Calificación'}
                       </button>
                     </form>
                   )}
@@ -543,8 +693,9 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
 
                           <button
                             type="button"
+                            disabled={actionBusy}
                             onClick={() => handleToggleItem(item.id, !item.approvedByClient)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
                               item.approvedByClient
                                 ? 'bg-[#010101] text-white hover:bg-neutral-800'
                                 : 'bg-neutral-200 text-neutral-700 hover:bg-neutral-300'
@@ -616,8 +767,9 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                         ) : (
                           <button
                             type="button"
+                            disabled={actionBusy}
                             onClick={() => handleApproveFinding(finding.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#DD040F] hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                            className="px-3.5 py-1.5 rounded-lg bg-[#DD040F] hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-60"
                           >
                             Autorizar Trabajo Adicional
                           </button>
@@ -692,15 +844,23 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
               mode="complaints"
               isStaffView={false}
               scopedOrder={matchedOrder}
+              scopedComplaints={isIsolatedClient ? remoteComplaints : undefined}
+              onSubmitScopedComplaint={isIsolatedClient ? handleClientComplaintSubmit : undefined}
             />
           )}
         </div>
       ) : (
         <div className="bg-white p-10 rounded-2xl border border-neutral-200 text-center space-y-2">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-neutral-100 flex items-center justify-center text-neutral-400">
-            {searchTerm.trim().length >= 3 ? <Bike className="w-6 h-6" /> : <Lock className="w-6 h-6" />}
+            {lookupLoading ? (
+              <Loader2 className="w-6 h-6 animate-spin text-[#DD040F]" />
+            ) : (isIsolatedClient ? hasSearchedRemote : searchTerm.trim().length >= 3) ? (
+              <Bike className="w-6 h-6" />
+            ) : (
+              <Lock className="w-6 h-6" />
+            )}
           </div>
-          {searchTerm.trim().length >= 3 ? (
+          {(isIsolatedClient ? hasSearchedRemote : searchTerm.trim().length >= 3) && !lookupLoading ? (
             <>
               <p className="font-bold text-[#010101] text-sm">
                 No encontramos una orden con los datos ingresados
@@ -712,10 +872,10 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
           ) : (
             <>
               <p className="font-bold text-[#010101] text-sm">
-                Consulta Privada de tu Orden de Servicio
+                {lookupLoading ? 'Consultando estatus de tu motocicleta...' : 'Consulta Privada de tu Orden de Servicio'}
               </p>
               <p className="text-xs text-neutral-500 max-w-md mx-auto">
-                Por seguridad de tus datos, ingresa tu número de placa exacto, folio de orden o VIN en el buscador superior para ver el avance, presupuesto y carnet de tu motocicleta.
+                Por seguridad de tus datos, ingresa tu número de placa exacto, folio de orden o VIN en el buscador superior y presiona Consultar Estatus.
               </p>
             </>
           )}

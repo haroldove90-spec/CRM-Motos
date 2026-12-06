@@ -137,7 +137,7 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
-    doc.text('QROMOTOS', 40, 10, { align: 'center' });
+    doc.text((settings.workshopName || 'QROMOTOS').toUpperCase(), 40, 10, { align: 'center' });
     doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
     doc.text(settings.legalName, 40, 15, { align: 'center' });
@@ -173,7 +173,7 @@ export const CounterPOSAndCashCutTab: React.FC = () => {
 
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'normal');
-    doc.text('¡Gracias por su compra en Qromotos!', 40, y, { align: 'center' });
+    doc.text(`¡Gracias por su compra en ${settings.workshopName || 'Qromotos'}!`, 40, y, { align: 'center' });
     doc.text('Garantía directa en mostrador con ticket', 40, y + 4, { align: 'center' });
 
     doc.save(`Ticket_${sale.folio}.pdf`);

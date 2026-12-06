@@ -49,6 +49,7 @@ import {
   resolveSupabaseConfig,
   normalizeSupabaseUrl,
   supabaseSelect,
+  supabaseSelectAll,
   supabaseUpsert,
   supabaseDeleteById,
   supabaseDeleteByIds,
@@ -142,15 +143,34 @@ export interface UpdateOwnProfilePayload {
   newPassword?: string;
 }
 
+export interface ClientPortalLookupResult {
+  ok: boolean;
+  found?: boolean;
+  order?: ServiceOrder | null;
+  history?: ServiceOrder[];
+  complaints?: CustomerComplaint[];
+  workshop?: Partial<WorkshopSettings>;
+  error?: string;
+}
+
+export interface ClientPortalActionResult {
+  ok: boolean;
+  order?: ServiceOrder;
+  complaint?: CustomerComplaint;
+  error?: string;
+}
+
 interface CRMContextType {
   role: UserRole | null;
   setRole: (role: UserRole | null) => void;
   authUser: StaffUser | null;
   isAdminUser: boolean;
+  hasSupabaseConfig: boolean;
+  lastSyncError: string | null;
   loginWithCredentials: (
     username: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string; needsSchema?: boolean }>;
+  ) => Promise<{ ok: boolean; error?: string; needsSchema?: boolean; missingConfig?: boolean }>;
   logout: () => Promise<void>;
   saveUserAccount: (
     payload: SaveUserAccountPayload
@@ -159,6 +179,12 @@ interface CRMContextType {
   updateOwnProfile: (
     payload: UpdateOwnProfilePayload
   ) => Promise<{ ok: boolean; error?: string }>;
+  clientLookupOrder: (query: string) => Promise<ClientPortalLookupResult>;
+  clientPerformOrderAction: (
+    orderId: string,
+    action: 'toggle_item_approval' | 'approve_finding' | 'submit_rating' | 'submit_complaint',
+    payload: Record<string, unknown>
+  ) => Promise<ClientPortalActionResult>;
   customers: Customer[];
   motorcycles: Motorcycle[];
   orders: ServiceOrder[];
@@ -394,6 +420,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseSyncStatus>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const lastWriteErrorToastRef = useRef<number>(0);
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   // Unlocked roles live in React memory only (never stored in localStorage)
@@ -668,14 +696,38 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return resolveSupabaseConfig(settingsRef.current.supabaseUrl, settingsRef.current.supabaseAnonKey);
   }, []);
 
+  const hasSupabaseConfig = Boolean(
+    resolveSupabaseConfig(settings.supabaseUrl, settings.supabaseAnonKey)
+  );
+
+  const reportSupabaseWriteResult = useCallback(
+    (table: string, res: { ok: boolean; error: string | null }) => {
+      if (res.ok) {
+        setLastSyncError(null);
+        return;
+      }
+      const msg = `Error guardando en Supabase (${table}): ${res.error || 'Error de conexión'}`;
+      console.error(msg);
+      setLastSyncError(msg);
+      const now = Date.now();
+      if (now - lastWriteErrorToastRef.current > 4000) {
+        lastWriteErrorToastRef.current = now;
+        showToast(msg, 'error');
+      }
+    },
+    [showToast]
+  );
+
   const syncUpsertBg = useCallback(
     (table: string, rows: Record<string, unknown> | Record<string, unknown>[], onConflict?: string) => {
       lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
-      void supabaseUpsert(cfg, table, rows, onConflict);
+      void supabaseUpsert(cfg, table, rows, onConflict).then((res) =>
+        reportSupabaseWriteResult(table, res)
+      );
     },
-    [getActiveConfig]
+    [getActiveConfig, reportSupabaseWriteResult]
   );
 
   const syncDeleteByIdBg = useCallback(
@@ -683,9 +735,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
-      void supabaseDeleteById(cfg, table, id);
+      void supabaseDeleteById(cfg, table, id).then((res) =>
+        reportSupabaseWriteResult(table, res)
+      );
     },
-    [getActiveConfig]
+    [getActiveConfig, reportSupabaseWriteResult]
   );
 
   const syncDeleteByIdsBg = useCallback(
@@ -693,9 +747,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lastLocalMutationRef.current = Date.now();
       const cfg = getActiveConfig();
       if (!cfg) return;
-      void supabaseDeleteByIds(cfg, table, ids);
+      void supabaseDeleteByIds(cfg, table, ids).then((res) =>
+        reportSupabaseWriteResult(table, res)
+      );
     },
-    [getActiveConfig]
+    [getActiveConfig, reportSupabaseWriteResult]
   );
 
   // ============================================================================
@@ -706,6 +762,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!cfg) {
       setSupabaseStatus('idle');
       return { success: false, message: 'No hay URL o llave de Supabase configuradas.' };
+    }
+
+    // AISLAMIENTO PORTAL CLIENTE: si la sesión es rol 'client', nunca descargar tablas internas del taller
+    if (authUser?.role === 'client') {
+      const publicWs = await supabaseSelect<Record<string, any>>(
+        cfg,
+        'workshop_settings',
+        'select=workshop_name,address,phone,whatsapp,email,logo_url,currency_symbol,tax_percentage,warranty_policy,profeco_registration_number,profeco_schedule_attention&id=eq.default'
+      );
+      if (publicWs.data && publicWs.data.length > 0) {
+        const { settings: safeWorkshop } = rowToSettings(publicWs.data[0], settingsRef.current);
+        setSettings(safeWorkshop);
+      }
+      setSupabaseStatus('connected');
+      setLastSyncedAt(new Date().toISOString());
+      return { success: true, message: 'Portal Cliente conectado en modo seguro aislado.' };
     }
 
     // Evitar sobrescribir cambios optimistas locales recién realizados durante polling silencioso
@@ -728,6 +800,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
       setSupabaseStatus('error');
+      setLastSyncError(wsRes.error);
       return { success: false, message: `Error consultando Supabase: ${wsRes.error}` };
     }
 
@@ -761,7 +834,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, true), 'id');
     }
 
-    // 2. Descargar todas las tablas en paralelo
+    // 2. Descargar todas las tablas en paralelo (con paginación Range para tablas grandes >1,000 filas)
     const [
       staffRes,
       custRes,
@@ -781,21 +854,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bcRes,
     ] = await Promise.all([
       supabaseSelect<Record<string, any>>(cfg, 'staff', 'select=*&order=created_at.asc'),
-      supabaseSelect<Record<string, any>>(cfg, 'customers', 'select=*&order=created_at.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'motorcycles', 'select=*&order=created_at.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'inventory', 'select=*&order=descripcion.asc&limit=5000'),
-      supabaseSelect<Record<string, any>>(cfg, 'service_orders', 'select=*&order=order_number.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'profeco_contracts', 'select=*&order=created_at.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'expenses', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'customers', 'select=*&order=created_at.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'motorcycles', 'select=*&order=created_at.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'inventory', 'select=*&order=descripcion.asc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'service_orders', 'select=*&order=order_number.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'profeco_contracts', 'select=*&order=created_at.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'expenses', 'select=*&order=date.desc'),
       supabaseSelect<Record<string, any>>(cfg, 'suppliers', 'select=*&order=name.asc'),
-      supabaseSelect<Record<string, any>>(cfg, 'supplier_invoices', 'select=*&order=date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'payroll_records', 'select=*&order=created_at.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'cash_cuts', 'select=*&order=date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'counter_sales', 'select=*&order=date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'inventory_movements', 'select=*&order=date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'brand_warranties', 'select=*&order=claim_date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'customer_complaints', 'select=*&order=date.desc'),
-      supabaseSelect<Record<string, any>>(cfg, 'brand_control_records', 'select=*&order=created_at.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'supplier_invoices', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'payroll_records', 'select=*&order=created_at.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'cash_cuts', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'counter_sales', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'inventory_movements', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'brand_warranties', 'select=*&order=claim_date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'customer_complaints', 'select=*&order=date.desc'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'brand_control_records', 'select=*&order=created_at.desc'),
     ]);
 
     const filterSample = (rows: Record<string, any>[]) =>
@@ -822,12 +895,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (bcRes.data) setBrandControlData(rowsToBrandControlData(filterSample(bcRes.data)));
 
     setSupabaseStatus('connected');
+    setLastSyncError(null);
     setLastSyncedAt(new Date().toISOString());
     return {
       success: true,
       message: 'Datos sincronizados correctamente desde Supabase.',
     };
-  }, [getActiveConfig]);
+  }, [getActiveConfig, authUser?.role]);
 
   // Hidratación automática al autenticar sesión y sincronización multi-dispositivo solo si hay sesión activa
   useEffect(() => {
@@ -836,9 +910,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser?.id]);
 
-  // Sincronización automática multi-dispositivo (polling cada 20s + al recuperar foco)
+  // Sincronización automática multi-dispositivo (polling cada 20s + al recuperar foco) — omitido en Portal Cliente aislado
   useEffect(() => {
-    if (!authUser || supabaseStatus !== 'connected') return;
+    if (!authUser || authUser.role === 'client' || supabaseStatus !== 'connected') return;
     const intervalMs = Math.max(10, settings.autoSyncIntervalSeconds || 20) * 1000;
 
     const timer = window.setInterval(() => {
@@ -865,12 +939,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (
       username: string,
       password: string
-    ): Promise<{ ok: boolean; error?: string; needsSchema?: boolean }> => {
+    ): Promise<{ ok: boolean; error?: string; needsSchema?: boolean; missingConfig?: boolean }> => {
       const cfg = getActiveConfig();
       if (!cfg) {
         return {
           ok: false,
-          error: 'No se encontró la configuración de Supabase. Verifica las variables de entorno.',
+          missingConfig: true,
+          error:
+            'No se encontró la configuración de Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY). Configura las variables de entorno en tu proyecto y vuelve a desplegar.',
         };
       }
 
@@ -921,6 +997,96 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: true };
     },
     [getActiveConfig]
+  );
+
+  // ============================================================================
+  // PORTAL CLIENTE AISLADO (CONSULTA Y ACCIONES VÍA RPC EN SERVIDOR)
+  // ============================================================================
+  const clientLookupOrder = useCallback(
+    async (query: string): Promise<ClientPortalLookupResult> => {
+      const cfg = getActiveConfig();
+      const token = authTokenRef.current;
+      if (!cfg || !token) {
+        return { ok: false, error: 'Tu sesión no está activa.' };
+      }
+
+      const res = await supabaseRpc<{
+        ok: boolean;
+        found?: boolean;
+        order?: Record<string, any> | null;
+        history?: Record<string, any>[];
+        complaints?: Record<string, any>[];
+        workshop?: Partial<WorkshopSettings>;
+        error?: string;
+      }>(cfg, 'client_lookup_order', {
+        p_token: token,
+        p_query: query.trim(),
+      });
+
+      if (res.error) {
+        return { ok: false, error: res.error };
+      }
+      if (!res.data?.ok) {
+        return { ok: false, error: res.data?.error || 'No se pudo realizar la consulta.' };
+      }
+
+      return {
+        ok: true,
+        found: Boolean(res.data.found),
+        order: res.data.order ? rowToOrder(res.data.order) : null,
+        history: Array.isArray(res.data.history) ? res.data.history.map(rowToOrder) : [],
+        complaints: Array.isArray(res.data.complaints) ? res.data.complaints.map(rowToComplaint) : [],
+        workshop: res.data.workshop,
+      };
+    },
+    [getActiveConfig]
+  );
+
+  const clientPerformOrderAction = useCallback(
+    async (
+      orderId: string,
+      action: 'toggle_item_approval' | 'approve_finding' | 'submit_rating' | 'submit_complaint',
+      payload: Record<string, unknown>
+    ): Promise<ClientPortalActionResult> => {
+      const cfg = getActiveConfig();
+      const token = authTokenRef.current;
+      if (!cfg || !token) {
+        return { ok: false, error: 'Tu sesión no está activa.' };
+      }
+
+      const res = await supabaseRpc<{
+        ok: boolean;
+        order?: Record<string, any>;
+        complaint?: Record<string, any>;
+        error?: string;
+      }>(cfg, 'client_order_action', {
+        p_token: token,
+        p_order_id: orderId,
+        p_action: action,
+        p_payload: payload,
+      });
+
+      if (res.error) {
+        return { ok: false, error: res.error };
+      }
+      if (!res.data?.ok) {
+        return { ok: false, error: res.data?.error || 'No se pudo completar la acción.' };
+      }
+
+      const mappedOrder = res.data.order ? rowToOrder(res.data.order) : undefined;
+      const mappedComplaint = res.data.complaint ? rowToComplaint(res.data.complaint) : undefined;
+
+      // Mantener sincronía local si un administrador está probando el Portal Cliente
+      if (mappedOrder && authUser?.role === 'admin') {
+        setOrders((prev) => prev.map((o) => (o.id === mappedOrder.id ? mappedOrder : o)));
+      }
+      if (mappedComplaint && authUser?.role === 'admin') {
+        setComplaints((prev) => [mappedComplaint, ...prev]);
+      }
+
+      return { ok: true, order: mappedOrder, complaint: mappedComplaint };
+    },
+    [getActiveConfig, authUser?.role]
   );
 
   const logout = useCallback(async (): Promise<void> => {
@@ -1322,7 +1488,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMotorcycles(initialMotorcycles);
     setOrders(initialOrders);
     setInventory(initialInventory);
-    setStaff(initialStaff);
+    // Preservar cuentas reales / permanentes de administrador y empleados al restaurar muestra
+    setStaff((prev) => {
+      const permanentUsers = prev.filter((u) => !SAMPLE_IDS.staff.has(u.id));
+      const permIds = new Set(permanentUsers.map((u) => u.id));
+      const sampleOnly = initialStaff.filter((u) => !permIds.has(u.id));
+      return [...permanentUsers, ...sampleOnly];
+    });
     setProfecoContracts(initialProfecoContracts);
     setExpenses(initialExpenses);
     setSuppliers(initialSuppliers);
@@ -1553,6 +1725,179 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     }
 
+    // Auto-vincular órdenes de Garantía de Marca o Armado/Activación con Marcas & Garantías y Control de Marcas
+    const rawBrand = (newOrder.motorcycleInfo?.brand || '').trim().toLowerCase();
+    const matchedOfficialBrand: BrandControlKey | null = rawBrand.includes('vento')
+      ? 'vento'
+      : rawBrand.includes('dinamo')
+      ? 'dinamo'
+      : rawBrand === 'mb' || rawBrand.includes('mb motos')
+      ? 'mb'
+      : rawBrand.includes('bds')
+      ? 'bds'
+      : rawBrand.includes('veloci')
+      ? 'veloci'
+      : rawBrand.includes('carabela')
+      ? 'carabela'
+      : null;
+
+    if (newOrder.serviceType === 'garantia_marca') {
+      const warrantyBrand: BrandWarranty['brand'] =
+        matchedOfficialBrand === 'vento'
+          ? 'Vento'
+          : matchedOfficialBrand === 'dinamo'
+          ? 'Dinamo'
+          : matchedOfficialBrand === 'mb'
+          ? 'MB'
+          : matchedOfficialBrand === 'bds'
+          ? 'BDS'
+          : matchedOfficialBrand === 'veloci'
+          ? 'Veloci'
+          : matchedOfficialBrand === 'carabela'
+          ? 'Carabela'
+          : rawBrand.includes('italika')
+          ? 'Italika'
+          : rawBrand.includes('bajaj')
+          ? 'Bajaj'
+          : rawBrand.includes('honda')
+          ? 'Honda'
+          : rawBrand.includes('yamaha')
+          ? 'Yamaha'
+          : 'Otra';
+
+      const autoWarranty: BrandWarranty = {
+        id: `gar-${Date.now()}`,
+        brand: warrantyBrand,
+        externalBrandFolio: newOrder.brandWarrantyFolio || `OS-${newOrder.orderNumber}`,
+        orderId: newOrder.id,
+        clientName: newOrder.customerName,
+        clientPhone: newOrder.customerPhone,
+        motorcycleModel: `${newOrder.motorcycleInfo.brand} ${newOrder.motorcycleInfo.model}`.trim(),
+        vin: newOrder.motorcycleInfo.vin || 'N/A',
+        claimDate: now.split('T')[0],
+        issueDescription: newOrder.reasonForVisit,
+        evidencePhotos: [],
+        partsRequested: [],
+        laborAmountToRecover: 0,
+        partsAmountToRecover: 0,
+        totalToRecover: Number(newOrder.estimatedTotal || newOrder.total || 0),
+        payerResponsible: 'marca',
+        brandResponseStatus: 'en_revision',
+        paymentStatus: 'pendiente',
+        notes: `Generada automáticamente desde Orden de Servicio ${newOrder.id}`,
+      };
+      setBrandWarranties((prev) => [autoWarranty, ...prev]);
+      syncUpsertBg('brand_warranties', warrantyToRow(autoWarranty, false), 'id');
+    }
+
+    if (
+      matchedOfficialBrand &&
+      (newOrder.serviceType === 'garantia_marca' || newOrder.serviceType === 'armado_activacion')
+    ) {
+      const isWarranty = newOrder.serviceType === 'garantia_marca';
+      const todayFormatted = new Date().toLocaleDateString('es-MX');
+      const autoRecId = `${matchedOfficialBrand}-os-${newOrder.orderNumber}-${Date.now()}`;
+      const baseAmount = Number(newOrder.estimatedTotal || newOrder.total || 0);
+
+      const brandRecordMap: Record<BrandControlKey, Record<string, any>> = {
+        vento: {
+          id: autoRecId,
+          vin: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          ticket: newOrder.brandWarrantyFolio || newOrder.id,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          fecha: todayFormatted,
+          armado: isWarranty ? '' : 'X',
+          activado: isWarranty ? '' : 'X',
+          cotizacion: '',
+          garantia: isWarranty ? 'X' : '',
+          tienda: 'TALLER DIRECTO',
+          ventonet: 'NO',
+          facturado: 'NO',
+          pagado: 'NO',
+          cantidad: baseAmount,
+          estados: 'ABIERTO',
+        },
+        dinamo: {
+          id: autoRecId,
+          agencia: 'TALLER DIRECTO',
+          chasis: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          gestor: newOrder.assignedMechanicName || 'Taller',
+          fecha: todayFormatted,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          servicio: isWarranty ? 'GARANTIA' : 'ARMADO',
+          reporte: newOrder.brandWarrantyFolio || newOrder.id,
+          prepago: 'NO',
+          folio: newOrder.id,
+          cantidad: baseAmount,
+          facturado: 'NO',
+          cobrado: 'NO',
+        },
+        mb: {
+          id: autoRecId,
+          tienda: 'TALLER DIRECTO',
+          vin: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          fecha: todayFormatted,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          armado: isWarranty ? 'NO' : 'SI',
+          garantia: isWarranty ? 'SI' : 'NO',
+          folioCobro: newOrder.brandWarrantyFolio || newOrder.id,
+          cantidad: baseAmount,
+          facturado: 'NO',
+          cobrado: 'NO',
+        },
+        bds: {
+          id: autoRecId,
+          vin: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          fecha: todayFormatted,
+          armado: isWarranty ? 'NO' : 'SI',
+          garantia: isWarranty ? 'SI' : 'NO',
+          folio: newOrder.brandWarrantyFolio || newOrder.id,
+          cantidad: baseAmount,
+          facturado: 'NO',
+          cobrado: 'NO',
+        },
+        veloci: {
+          id: autoRecId,
+          vin: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          fecha: todayFormatted,
+          tienda: 'TALLER DIRECTO',
+          armado: isWarranty ? 'NO' : 'SI',
+          activado: isWarranty ? 'NO' : 'SI',
+          garantia: isWarranty ? 'SI' : 'NO',
+          folio: newOrder.brandWarrantyFolio || newOrder.id,
+          cantidad: baseAmount,
+          facturado: 'NO',
+          cobrado: 'NO',
+        },
+        carabela: {
+          id: autoRecId,
+          vin: newOrder.motorcycleInfo.vin || newOrder.motorcycleInfo.plate || newOrder.id,
+          modelo: newOrder.motorcycleInfo.model || newOrder.motorcycleInfo.brand,
+          fecha: todayFormatted,
+          tienda: 'TALLER DIRECTO',
+          armado: isWarranty ? 'NO' : 'SI',
+          garantia: isWarranty ? 'SI' : 'NO',
+          folio: newOrder.brandWarrantyFolio || newOrder.id,
+          cantidad: baseAmount,
+          facturado: 'NO',
+          cobrado: 'NO',
+        },
+      };
+
+      const linkedBrandRecord = brandRecordMap[matchedOfficialBrand];
+      setBrandControlData((prev) => ({
+        ...prev,
+        [matchedOfficialBrand]: [linkedBrandRecord, ...(prev[matchedOfficialBrand] as any[])],
+      }));
+      syncUpsertBg(
+        'brand_control_records',
+        brandControlRecordToRow(matchedOfficialBrand, linkedBrandRecord, false),
+        'id'
+      );
+    }
+
     return newOrder;
   };
 
@@ -1572,7 +1917,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncDeleteByIdBg('service_orders', orderId);
   };
 
+  const incrementMechanicJobs = (mechanicId?: string) => {
+    if (!mechanicId) return;
+    setStaff((prev) =>
+      prev.map((u) => {
+        if (u.id !== mechanicId) return u;
+        const updated = { ...u, jobsCompleted: (u.jobsCompleted || 0) + 1 };
+        syncUpsertBg('staff', staffToRow(updated, false), 'id');
+        return updated;
+      })
+    );
+  };
+
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
+    const existing = orders.find((o) => o.id === orderId);
+    const transitionedToDelivered = Boolean(existing && existing.status !== 'entregado' && status === 'entregado');
+
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
@@ -1585,6 +1945,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    if (transitionedToDelivered && existing?.assignedMechanicId) {
+      incrementMechanicJobs(existing.assignedMechanicId);
+    }
   };
 
   const recalculateOrderTotals = (items: ServiceItem[], _deposit: number, taxRate: number) => {
@@ -1837,6 +2201,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const completeOrderCheckout = (orderId: string, signature: string, notes: string) => {
+    const existing = orders.find((o) => o.id === orderId);
+    const shouldIncrementJobs = Boolean(existing && existing.status !== 'entregado' && existing.assignedMechanicId);
     const nextDate = new Date();
     nextDate.setMonth(nextDate.getMonth() + 4);
 
@@ -1855,6 +2221,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+
+    if (shouldIncrementJobs && existing?.assignedMechanicId) {
+      incrementMechanicJobs(existing.assignedMechanicId);
+    }
   };
 
   const submitSatisfactionRating = (orderId: string, stars: number, comment?: string) => {
@@ -2147,12 +2517,30 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const uniqueRows = Array.from(dedupedByClave.values()).map((i) => inventoryToRow(i, false));
 
         const chunkSize = 250;
+        let failedChunks = 0;
+        let lastErr = '';
         for (let i = 0; i < uniqueRows.length; i += chunkSize) {
           const chunk = uniqueRows.slice(i, i + chunkSize);
-          await supabaseUpsert(cfg, 'inventory', chunk, 'clave');
+          const upRes = await supabaseUpsert(cfg, 'inventory', chunk, 'clave');
+          if (!upRes.ok) {
+            failedChunks++;
+            lastErr = upRes.error || `HTTP ${upRes.status}`;
+          }
+        }
+        if (failedChunks > 0) {
+          reportSupabaseWriteResult('inventory', {
+            ok: false,
+            error: `${failedChunks} lote(s) fallaron al subir: ${lastErr}`,
+          });
+        } else {
+          setLastSyncError(null);
         }
       } catch (sbErr) {
         console.warn('Error sincronizando inventario importado a Supabase:', sbErr);
+        reportSupabaseWriteResult('inventory', {
+          ok: false,
+          error: sbErr instanceof Error ? sbErr.message : String(sbErr),
+        });
       }
     }
 
@@ -2351,8 +2739,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteExpense = (id: string) => {
+    const target = expenses.find((e) => e.id === id);
     setExpenses((prev) => prev.filter((e) => e.id !== id));
     syncDeleteByIdBg('expenses', id);
+
+    // Si el egreso eliminado era en efectivo, restaurar el monto en el arqueo de caja abierto
+    if (target && target.paymentMethod === 'efectivo') {
+      setCashCuts((prev) =>
+        prev.map((c) => {
+          if (c.status !== 'abierta') return c;
+          const nextExpenses = Math.max(0, c.totalCashExpenses - target.amount);
+          const updated: CashCut = {
+            ...c,
+            totalCashExpenses: nextExpenses,
+            expectedCashInDrawer: c.initialCash + c.totalCashSales - nextExpenses,
+          };
+          syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+          return updated;
+        })
+      );
+    }
   };
 
   const addSupplier = (supplier: Omit<Supplier, 'id'>): Supplier => {
@@ -2857,11 +3263,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setRole,
         authUser,
         isAdminUser: authUser?.role === 'admin',
+        hasSupabaseConfig,
+        lastSyncError,
         loginWithCredentials,
         logout,
         saveUserAccount,
         deleteUserAccount,
         updateOwnProfile,
+        clientLookupOrder,
+        clientPerformOrderAction,
         customers,
         motorcycles,
         orders,

@@ -9,6 +9,7 @@ import {
 
 interface AdditionalFindingsProps {
   mode: 'findings' | 'reentries';
+  mechanicId?: string;
   mechanicName?: string;
   canApprove?: boolean;
   onViewOrder: (order: ServiceOrder) => void;
@@ -16,27 +17,34 @@ interface AdditionalFindingsProps {
 
 export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps> = ({
   mode,
+  mechanicId,
   mechanicName,
   canApprove = false,
   onViewOrder,
 }) => {
   const { orders, addFindingToOrder, approveFinding, staff, showToast } = useCRM();
 
+  const scopedOrders = mechanicId
+    ? orders.filter((o) => o.assignedMechanicId === mechanicId)
+    : orders;
+
   const defaultReporter =
     mechanicName || staff.find((s) => s.role === 'mechanic')?.fullName || 'Técnico en Turno';
 
   // New finding state
   const [showAddModal, setShowAddModal] = useState(false);
-  const [selectedOrderId, setSelectedOrderId] = useState<string>(orders[0]?.id || '');
+  const [selectedOrderId, setSelectedOrderId] = useState<string>(scopedOrders[0]?.id || '');
   const [findingDesc, setFindingDesc] = useState('');
   const [estimatedCost, setEstimatedCost] = useState<number>(0);
   const [reporterName, setReporterName] = useState(defaultReporter);
 
   useEffect(() => {
-    if (orders.length > 0 && !orders.some((o) => o.id === selectedOrderId)) {
-      setSelectedOrderId(orders[0].id);
+    if (scopedOrders.length > 0 && !scopedOrders.some((o) => o.id === selectedOrderId)) {
+      setSelectedOrderId(scopedOrders[0].id);
+    } else if (scopedOrders.length === 0 && selectedOrderId) {
+      setSelectedOrderId('');
     }
-  }, [orders, selectedOrderId]);
+  }, [scopedOrders, selectedOrderId]);
 
   useEffect(() => {
     if (mechanicName) {
@@ -64,11 +72,11 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
   };
 
   // Re-entries: Orders marked as warranty re-entry or with past service in <90 days
-  const warrantyReentryOrders = orders.filter((o) => o.isWarrantyReentry || o.notes?.toLowerCase().includes('garant') || o.notes?.toLowerCase().includes('reingreso'));
+  const warrantyReentryOrders = scopedOrders.filter((o) => o.isWarrantyReentry || o.notes?.toLowerCase().includes('garant') || o.notes?.toLowerCase().includes('reingreso'));
 
   // Commissionable Extraordinary Sales by Mechanic
   let totalMechanicExtraSales = 0;
-  orders.forEach((o) => {
+  scopedOrders.forEach((o) => {
     (o.items || []).forEach((item) => {
       if (item.type === 'repuesto' && item.approvedByClient) {
         totalMechanicExtraSales += item.totalPrice;
@@ -105,12 +113,12 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
 
           {/* Listado de Imprevistos por Orden */}
           <div className="space-y-4">
-            {orders.filter((o) => (o.additionalFindings || []).length > 0).length === 0 ? (
+            {scopedOrders.filter((o) => (o.additionalFindings || []).length > 0).length === 0 ? (
               <div className="bg-white rounded-2xl border border-neutral-200 p-8 text-center text-xs text-neutral-400">
                 No hay trabajos adicionales ni imprevistos reportados en las órdenes activas.
               </div>
             ) : (
-              orders.map((order) => {
+              scopedOrders.map((order) => {
                 const findings = order.additionalFindings || [];
                 if (findings.length === 0) return null;
 
@@ -329,7 +337,7 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
                   onChange={(e) => setSelectedOrderId(e.target.value)}
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 outline-none focus:ring-1 focus:ring-[#DD040F]"
                 >
-                  {orders.map((o) => (
+                  {scopedOrders.map((o) => (
                     <option key={o.id} value={o.id}>
                       {formatOrderFolio(o)} - {o.customerName} ({o.motorcycleInfo?.brand || (o as any).motorcycleBrand || 'Moto'} {o.motorcycleInfo?.model || (o as any).motorcycleModel || ''})
                     </option>

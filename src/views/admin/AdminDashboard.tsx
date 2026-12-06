@@ -28,8 +28,6 @@ import {
   Check,
   Code2,
   AlertTriangle,
-  Lock,
-  Unlock,
   KeyRound,
   MessageCircle,
   UserPlus,
@@ -87,9 +85,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     clearAllSampleData,
     isSampleDataCleared,
     lastSyncedAt,
-    hasRolePin,
-    setRolePin,
-    clearRolePin,
     showToast,
   } = useCRM();
 
@@ -147,10 +142,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [taxPercentage, setTaxPercentage] = useState(settings.taxPercentage ?? 16);
   const [fixedAssetsValue, setFixedAssetsValue] = useState(settings.fixedAssetsValue ?? 0);
   const [warranty, setWarranty] = useState(settings.warrantyPolicy);
-
-  // Role PIN management state
-  const [pinDrafts, setPinDrafts] = useState<Partial<Record<UserRole, string>>>({});
-  const [pinBusyRole, setPinBusyRole] = useState<UserRole | null>(null);
 
   // Inline delete confirmation state (replaces window.confirm)
   const [confirmItemDelete, setConfirmItemDelete] = useState<
@@ -417,27 +408,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSettingsSavedMsg(true);
     showToast('Ajustes del taller guardados.', 'success');
     setTimeout(() => setSettingsSavedMsg(false), 3500);
-  };
-
-  const handleSaveRolePin = async (roleKey: UserRole) => {
-    const rawPin = (pinDrafts[roleKey] || '').trim();
-    if (!/^\d{4,6}$/.test(rawPin)) {
-      showToast('El PIN debe tener entre 4 y 6 dígitos numéricos.', 'error');
-      return;
-    }
-    setPinBusyRole(roleKey);
-    try {
-      await setRolePin(roleKey, rawPin);
-      setPinDrafts((prev) => ({ ...prev, [roleKey]: '' }));
-      showToast('PIN de acceso actualizado y cifrado correctamente.', 'success');
-    } finally {
-      setPinBusyRole(null);
-    }
-  };
-
-  const handleRemoveRolePin = (roleKey: UserRole) => {
-    clearRolePin(roleKey);
-    showToast('PIN eliminado para este rol.', 'info');
   };
 
   const handleTestSupabase = async () => {
@@ -1223,14 +1193,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
               <div className="bg-[#F8F9FA] p-4 rounded-xl border border-neutral-200">
-                <span className="text-xs text-neutral-500 block">Total Venta de Refacciones</span>
+                <span className="text-xs text-neutral-500 block">Total Venta de Refacciones (Taller + Mostrador)</span>
                 <p className="text-xl font-bold font-mono text-[#010101] mt-1">
                   $
-                  {orders
-                    .flatMap((o) => o.items)
-                    .filter((it) => it.type === 'repuesto' && it.approvedByClient)
-                    .reduce((a, b) => a + b.totalPrice, 0)
-                    .toLocaleString()}{' '}
+                  {(
+                    orders
+                      .flatMap((o) => o.items)
+                      .filter((it) => it.type === 'repuesto' && it.approvedByClient)
+                      .reduce((a, b) => a + b.totalPrice, 0) +
+                    counterSales.reduce((a, b) => a + b.total, 0)
+                  ).toLocaleString()}{' '}
                   MXN
                 </p>
               </div>
@@ -1769,86 +1741,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
             </div>
           </form>
-
-          {/* Seguridad: PINs de Acceso por Rol */}
-          <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
-            <div className="border-b pb-3 border-neutral-100 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-[#DD040F]" />
-                <div>
-                  <h3 className="font-extrabold text-base text-[#010101]">Control de Acceso: PIN por Rol</h3>
-                  <p className="text-xs text-neutral-500">
-                    Protege cada estación (Administración, Recepción, Mecánico, Almacén y Control de Marcas) con un PIN numérico de 4 a 6 dígitos. Los PINs se guardan cifrados y sincronizados en Supabase.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {(
-                [
-                  { role: 'admin', label: 'Administrador / Dueño' },
-                  { role: 'reception', label: 'Recepción & Caja' },
-                  { role: 'mechanic', label: 'Taller / Mecánicos' },
-                  { role: 'warehouse', label: 'Almacén / Refacciones' },
-                  { role: 'brand_control', label: 'Control de Marcas' },
-                ] as { role: UserRole; label: string }[]
-              ).map(({ role: rKey, label }) => {
-                const isProtected = hasRolePin(rKey);
-                return (
-                  <div key={rKey} className="p-3.5 rounded-xl bg-[#F8F9FA] border border-neutral-200 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-xs text-[#010101]">{label}</span>
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          isProtected
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-neutral-200 text-neutral-600'
-                        }`}
-                      >
-                        {isProtected ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
-                        {isProtected ? 'Con PIN' : 'Libre'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={6}
-                        placeholder={isProtected ? 'Nuevo PIN (4-6 dígitos)' : 'Definir PIN (4-6 dígitos)'}
-                        value={pinDrafts[rKey] || ''}
-                        onChange={(e) =>
-                          setPinDrafts((prev) => ({
-                            ...prev,
-                            [rKey]: e.target.value.replace(/\D/g, '').slice(0, 6),
-                          }))
-                        }
-                        className="flex-1 px-2.5 py-1.5 bg-white border border-neutral-300 rounded-lg text-xs font-mono text-[#010101]"
-                      />
-                      <button
-                        type="button"
-                        disabled={pinBusyRole === rKey}
-                        onClick={() => handleSaveRolePin(rKey)}
-                        className="px-2.5 py-1.5 bg-[#010101] hover:bg-neutral-800 text-white rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        {isProtected ? 'Cambiar' : 'Activar'}
-                      </button>
-                      {isProtected && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveRolePin(rKey)}
-                          className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-bold cursor-pointer"
-                          title="Quitar PIN"
-                        >
-                          Quitar
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
 
           {/* Supabase Integration & Database Controls */}
           <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-5">

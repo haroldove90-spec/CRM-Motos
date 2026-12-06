@@ -93,11 +93,15 @@ export const ReceivablesPayablesTab: React.FC = () => {
     .filter(w => w.paymentStatus !== 'cobrada')
     .reduce((sum, w) => sum + w.totalToRecover, 0);
   const brandControlPending = [
+    ...(brandControlData.vento || []),
     ...(brandControlData.dinamo || []),
+    ...(brandControlData.mb || []),
     ...(brandControlData.bds || []),
+    ...(brandControlData.veloci || []),
+    ...(brandControlData.carabela || []),
   ]
-    .filter(r => r.cobrado !== 'SI')
-    .reduce((sum, r) => sum + Number(r.cantidad || 0), 0);
+    .filter((r: any) => r.cobrado !== 'SI' && r.pagado !== 'SI')
+    .reduce((sum, r: any) => sum + Number(r.cantidad || 0), 0);
   const totalBrandReceivables = brandWarrantiesPending + brandControlPending;
 
   // Calculations for Cuentas por Pagar (Proveedores)
