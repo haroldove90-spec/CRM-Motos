@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Upload,
@@ -9,8 +9,11 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  RefreshCw,
+  ShieldAlert,
+  Check,
 } from 'lucide-react';
-import { compressImageFile } from '../lib/imageCompression';
+import { captureVideoFrameAsJpeg, compressImageFile } from '../lib/imageCompression';
 
 interface PhotoEvidenceUploaderProps {
   photos: string[];
@@ -23,6 +26,8 @@ interface PhotoEvidenceUploaderProps {
   emptyText?: string;
 }
 
+type CameraStatus = 'idle' | 'requesting' | 'active' | 'denied' | 'unsupported' | 'error';
+
 export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
   photos,
   onChange,
@@ -33,15 +38,161 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
   compact = false,
   emptyText = 'Aún no se han cargado fotografías de evidencia.',
 }) => {
-  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [brokenIndexes, setBrokenIndexes] = useState<Record<number, boolean>>({});
 
+  // Live camera modal state (triggers real browser/device camera permission prompt)
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<CameraStatus>('idle');
+  const [cameraErrorDetail, setCameraErrorDetail] = useState<string | null>(null);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [justCapturedFlash, setJustCapturedFlash] = useState(false);
+
   const safePhotos = Array.isArray(photos) ? photos : [];
   const remainingSlots = Math.max(0, maxPhotos - safePhotos.length);
+
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const startCameraStream = useCallback(
+    async (requestedFacing: 'environment' | 'user') => {
+      stopCameraStream();
+      setCameraErrorDetail(null);
+
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraStatus('unsupported');
+        setCameraErrorDetail(
+          'Este navegador no soporta cámara web directa o requiere conexión segura (HTTPS). Puedes usar la cámara nativa del dispositivo.'
+        );
+        return;
+      }
+
+      setCameraStatus('requesting');
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: requestedFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch (firstErr: any) {
+          // If rear camera constraint isn't available (e.g. desktop webcam), retry with generic video
+          if (
+            firstErr?.name === 'OverconstrainedError' ||
+            firstErr?.name === 'NotFoundError' ||
+            firstErr?.name === 'DevicesNotFoundError'
+          ) {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          } else {
+            throw firstErr;
+          }
+        }
+
+        streamRef.current = stream;
+        setCameraStatus('active');
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+      } catch (err: any) {
+        const errName = err?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'SecurityError') {
+          setCameraStatus('denied');
+          setCameraErrorDetail(
+            'El permiso de cámara fue bloqueado o rechazado. Habilita el acceso a la cámara en el icono del candado/ajustes del navegador y presiona Reintentar, o usa la cámara nativa.'
+          );
+        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          setCameraStatus('error');
+          setCameraErrorDetail('No se detectó ninguna cámara disponible en este dispositivo.');
+        } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+          setCameraStatus('error');
+          setCameraErrorDetail('La cámara está siendo utilizada por otra aplicación. Ciérrala e intenta nuevamente.');
+        } else {
+          setCameraStatus('error');
+          setCameraErrorDetail(err?.message || 'No se pudo iniciar la cámara del dispositivo.');
+        }
+      }
+    },
+    [stopCameraStream]
+  );
+
+  // Attach active MediaStream to <video> element once rendered
+  useEffect(() => {
+    if (cameraModalOpen && cameraStatus === 'active' && streamRef.current && videoRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+        void videoRef.current.play().catch(() => {});
+      }
+    }
+  }, [cameraModalOpen, cameraStatus]);
+
+  // Ensure camera hardware stops when modal closes or component unmounts
+  useEffect(() => {
+    return () => {
+      stopCameraStream();
+    };
+  }, [stopCameraStream]);
+
+  const handleOpenLiveCamera = () => {
+    if (readOnly || !onChange || remainingSlots === 0) return;
+    setErrorMsg(null);
+    setCameraModalOpen(true);
+    void startCameraStream(facingMode);
+  };
+
+  const handleCloseLiveCamera = () => {
+    stopCameraStream();
+    setCameraModalOpen(false);
+    setCameraStatus('idle');
+    setCameraErrorDetail(null);
+  };
+
+  const handleSwitchCamera = () => {
+    const nextMode = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextMode);
+    void startCameraStream(nextMode);
+  };
+
+  const handleCaptureFrame = () => {
+    if (!videoRef.current || !onChange || remainingSlots === 0) return;
+    try {
+      const dataUrl = captureVideoFrameAsJpeg(videoRef.current, 1280, 0.8);
+      const nextPhotos = [...safePhotos, dataUrl];
+      onChange(nextPhotos);
+      setJustCapturedFlash(true);
+      window.setTimeout(() => setJustCapturedFlash(false), 350);
+
+      // Automatically close modal if max photo limit reached
+      if (nextPhotos.length >= maxPhotos) {
+        window.setTimeout(() => handleCloseLiveCamera(), 400);
+      }
+    } catch (err) {
+      setCameraErrorDetail(err instanceof Error ? err.message : 'No se pudo capturar la fotografía.');
+    }
+  };
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || !onChange || readOnly) return;
@@ -65,7 +216,7 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
     } finally {
       setIsProcessing(false);
-      if (cameraInputRef.current) cameraInputRef.current.value = '';
+      if (nativeCameraInputRef.current) nativeCameraInputRef.current.value = '';
       if (galleryInputRef.current) galleryInputRef.current.value = '';
     }
   };
@@ -96,7 +247,8 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
           <div className="flex items-center gap-2">
             <h4 className="font-bold text-xs text-[#010101]">{title}</h4>
             <span className="text-[11px] font-mono tabular-nums text-neutral-500">
-              {safePhotos.length}{!readOnly ? ` / ${maxPhotos}` : ''}
+              {safePhotos.length}
+              {!readOnly ? ` / ${maxPhotos}` : ''}
             </span>
           </div>
           {subtitle && <p className="text-[11px] text-neutral-500 mt-0.5">{subtitle}</p>}
@@ -104,16 +256,16 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
 
         {!readOnly && onChange && (
           <div className="flex items-center gap-2">
-            {/* Hidden native camera input (rear camera on mobile/tablet) */}
+            {/* Hidden fallback native camera input */}
             <input
-              ref={cameraInputRef}
+              ref={nativeCameraInputRef}
               type="file"
               accept="image/*"
               capture="environment"
               onChange={(e) => void handleFilesSelected(e.target.files)}
               className="hidden"
             />
-            {/* Hidden native gallery / multi-file input */}
+            {/* Hidden gallery / multi-file input */}
             <input
               ref={galleryInputRef}
               type="file"
@@ -126,7 +278,7 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
             <button
               type="button"
               disabled={isProcessing || remainingSlots === 0}
-              onClick={() => cameraInputRef.current?.click()}
+              onClick={handleOpenLiveCamera}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isProcessing ? (
@@ -169,9 +321,7 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
       ) : (
         <div
           className={`grid gap-2.5 ${
-            compact
-              ? 'grid-cols-3 sm:grid-cols-4'
-              : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+            compact ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
           }`}
         >
           {safePhotos.map((src, idx) => (
@@ -223,6 +373,137 @@ export const PhotoEvidenceUploader: React.FC<PhotoEvidenceUploaderProps> = ({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* LIVE CAMERA CAPTURE MODAL (Requests real browser/OS camera permission) */}
+      {cameraModalOpen && (
+        <div
+          onClick={handleCloseLiveCamera}
+          className="fixed inset-0 z-[75] bg-black/90 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-[#0B0B0B] border border-neutral-800 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+          >
+            {/* Modal Header */}
+            <div className="px-4 py-3 border-b border-neutral-800 flex items-center justify-between text-white">
+              <div className="min-w-0">
+                <h4 className="text-xs sm:text-sm font-extrabold truncate">{title}</h4>
+                <p className="text-[11px] text-neutral-400 font-mono tabular-nums">
+                  Fotos cargadas: {safePhotos.length} / {maxPhotos}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseLiveCamera}
+                className="p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white cursor-pointer"
+                title="Cerrar cámara"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Camera Viewport */}
+            <div className="relative bg-black aspect-4/3 sm:aspect-video w-full flex items-center justify-center overflow-hidden">
+              {cameraStatus === 'active' && (
+                <>
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                  {justCapturedFlash && (
+                    <div className="absolute inset-0 bg-white/80 flex items-center justify-center pointer-events-none">
+                      <div className="bg-[#010101] text-white px-4 py-2 rounded-xl flex items-center gap-2 text-xs font-bold">
+                        <Check className="w-4 h-4 text-emerald-400" />
+                        <span>Foto guardada</span>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {cameraStatus === 'requesting' && (
+                <div className="p-6 text-center space-y-3 text-white max-w-sm">
+                  <Loader2 className="w-8 h-8 text-[#DD040F] animate-spin mx-auto" />
+                  <p className="text-sm font-bold">Solicitando permiso de cámara...</p>
+                  <p className="text-xs text-neutral-400">
+                    Presiona <strong className="text-white">Permitir</strong> en la ventana emergente de tu navegador o celular para activar la cámara.
+                  </p>
+                </div>
+              )}
+
+              {(cameraStatus === 'denied' || cameraStatus === 'unsupported' || cameraStatus === 'error') && (
+                <div className="p-6 text-center space-y-3 text-white max-w-md">
+                  <div className="w-12 h-12 rounded-2xl bg-[#DD040F]/15 text-[#DD040F] flex items-center justify-center mx-auto">
+                    <ShieldAlert className="w-6 h-6" />
+                  </div>
+                  <p className="text-sm font-extrabold">
+                    {cameraStatus === 'denied'
+                      ? 'Permiso de cámara requerido'
+                      : 'No se pudo activar la cámara en vivo'}
+                  </p>
+                  <p className="text-xs text-neutral-300 leading-relaxed">{cameraErrorDetail}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void startCameraStream(facingMode)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Reintentar permiso</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCloseLiveCamera();
+                        nativeCameraInputRef.current?.click();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Usar cámara nativa del teléfono</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Camera Controls Footer */}
+            <div className="px-4 py-3.5 bg-[#121212] border-t border-neutral-800 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={cameraStatus !== 'active'}
+                onClick={handleSwitchCamera}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-white text-xs font-bold transition cursor-pointer"
+                title="Cambiar entre cámara trasera y frontal"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Voltear cámara</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={cameraStatus !== 'active' || remainingSlots === 0}
+                onClick={handleCaptureFrame}
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#DD040F] hover:bg-[#b5030c] disabled:opacity-40 text-white text-xs sm:text-sm font-extrabold shadow-lg shadow-[#DD040F]/30 transition cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Capturar Foto</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCloseLiveCamera}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-neutral-200 text-[#010101] text-xs font-extrabold transition cursor-pointer"
+              >
+                Listo
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
