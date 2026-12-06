@@ -234,10 +234,13 @@ export interface InventoryItem {
 export interface StaffUser {
   id: string;
   fullName: string;
-  role: 'admin' | 'reception' | 'mechanic' | 'warehouse' | 'brand_control';
+  username?: string;
+  role: UserRole;
   phone: string;
   email: string;
   active: boolean;
+  hasCredentials?: boolean;
+  lastLoginAt?: string;
   commissionPercentage: number; // e.g. 15% sobre mano de obra
   specialty?: string; // e.g. "Motores 4T y Diagnóstico Eléctrico"
   jobsCompleted?: number;

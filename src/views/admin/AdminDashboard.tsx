@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Percent,
   Eye,
+  EyeOff,
   Edit2,
   FileText,
   Download,
@@ -30,6 +31,8 @@ import {
   Lock,
   Unlock,
   KeyRound,
+  MessageCircle,
+  UserPlus,
 } from 'lucide-react';
 import { KanbanBoard } from '../../components/KanbanBoard';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
@@ -44,7 +47,14 @@ import { BrandWarrantiesTab } from './BrandWarrantiesTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
 import { ComplaintsAndCampaignsTab } from '../client/ComplaintsAndCampaignsTab';
 import { getEnvSupabaseConfig } from '../../lib/supabase';
-import { getOrderBalance } from '../../lib/security';
+import {
+  getOrderBalance,
+  ROLE_LABELS,
+  generateSecurePassword,
+  evaluatePasswordStrength,
+  suggestUsernameFromName,
+  buildWhatsAppCredentialsUrl,
+} from '../../lib/security';
 import { UserRole } from '../../types/crm';
 import fullSupabaseSql from '../../../supabase_schema.sql?raw';
 
@@ -58,6 +68,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSelectModule,
 }) => {
   const {
+    authUser,
     kpis,
     orders,
     staff,
@@ -65,9 +76,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     inventory,
     counterSales,
     profecoContracts,
-    addStaff,
-    updateStaff,
-    deleteStaff,
+    saveUserAccount,
+    deleteUserAccount,
     deleteServiceOrder,
     deleteProfecoContract,
     updateSettings,
@@ -96,9 +106,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (onSelectModule) onSelectModule(tabId);
   };
 
-  // New staff form state
+  // New staff / user credentials form state
   const [showAddStaff, setShowAddStaff] = useState(false);
   const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffUsername, setNewStaffUsername] = useState('');
+  const [usernameTouched, setUsernameTouched] = useState(false);
+  const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [showNewStaffPwd, setShowNewStaffPwd] = useState(false);
+  const [savingNewStaff, setSavingNewStaff] = useState(false);
+  const [newStaffError, setNewStaffError] = useState<string | null>(null);
   const [newStaffRole, setNewStaffRole] = useState<StaffUser['role']>('mechanic');
   const [newStaffPhone, setNewStaffPhone] = useState('');
   const [newStaffEmail, setNewStaffEmail] = useState('');
@@ -109,6 +125,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newStaffNss, setNewStaffNss] = useState('');
   const [newStaffCurp, setNewStaffCurp] = useState('');
   const [newStaffBank, setNewStaffBank] = useState('');
+
+  // Transient modal to share newly created/reset credentials via WhatsApp (never stored in storage)
+  const [shareCredsModal, setShareCredsModal] = useState<{
+    fullName: string;
+    username: string;
+    password: string;
+    role: UserRole;
+    phone: string;
+  } | null>(null);
+  const [copiedCredsMsg, setCopiedCredsMsg] = useState(false);
 
   // Settings form state
   const [workshopName, setWorkshopName] = useState(settings.workshopName);
@@ -175,6 +201,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Staff edit form
   const [editStaffName, setEditStaffName] = useState('');
+  const [editStaffUsername, setEditStaffUsername] = useState('');
+  const [editStaffPassword, setEditStaffPassword] = useState('');
+  const [showEditStaffPwd, setShowEditStaffPwd] = useState(false);
+  const [editStaffActive, setEditStaffActive] = useState(true);
+  const [savingEditStaff, setSavingEditStaff] = useState(false);
+  const [editStaffError, setEditStaffError] = useState<string | null>(null);
   const [editStaffRole, setEditStaffRole] = useState<StaffUser['role']>('mechanic');
   const [editStaffPhone, setEditStaffPhone] = useState('');
   const [editStaffEmail, setEditStaffEmail] = useState('');
@@ -186,9 +218,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editStaffCurp, setEditStaffCurp] = useState('');
   const [editStaffBank, setEditStaffBank] = useState('');
 
+  const newPwdStrength = evaluatePasswordStrength(newStaffPassword);
+  const editPwdStrength = evaluatePasswordStrength(editStaffPassword);
+
   const openEditStaff = (m: StaffUser) => {
     setEditingStaff(m);
     setEditStaffName(m.fullName);
+    setEditStaffUsername(m.username || suggestUsernameFromName(m.fullName));
+    setEditStaffPassword('');
+    setShowEditStaffPwd(false);
+    setEditStaffActive(m.active ?? true);
+    setEditStaffError(null);
     setEditStaffRole(m.role);
     setEditStaffPhone(m.phone);
     setEditStaffEmail(m.email || '');
@@ -201,24 +241,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setEditStaffBank(m.bankAccount || '');
   };
 
-  const handleSaveEditStaff = (e: React.FormEvent) => {
+  const handleSaveEditStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStaff) return;
-    updateStaff(editingStaff.id, {
-      fullName: editStaffName,
-      role: editStaffRole,
-      phone: editStaffPhone,
-      email: editStaffEmail,
-      commissionPercentage: Number(editStaffCommission),
-      specialty: editStaffSpecialty,
-      baseSalary: Number(editStaffBaseSalary),
-      payrollFrequency: editStaffFreq,
-      nssIMSS: editStaffNss.trim() || undefined,
-      curp: editStaffCurp.trim().toUpperCase() || undefined,
-      bankAccount: editStaffBank.trim() || undefined,
-    });
-    showToast('Datos de personal actualizados.', 'success');
-    setEditingStaff(null);
+    setEditStaffError(null);
+
+    if (editStaffPassword && !editPwdStrength.isStrongEnough) {
+      setEditStaffError('La contraseña debe tener al menos 8 caracteres combinando mayúsculas, minúsculas y números o símbolos.');
+      return;
+    }
+
+    setSavingEditStaff(true);
+    try {
+      const res = await saveUserAccount({
+        id: editingStaff.id,
+        fullName: editStaffName,
+        username: editStaffUsername,
+        password: editStaffPassword || undefined,
+        role: editStaffRole,
+        phone: editStaffPhone,
+        email: editStaffEmail,
+        commissionPercentage: Number(editStaffCommission),
+        specialty: editStaffSpecialty,
+        baseSalary: Number(editStaffBaseSalary),
+        payrollFrequency: editStaffFreq,
+        nssIMSS: editStaffNss.trim() || undefined,
+        curp: editStaffCurp.trim().toUpperCase() || undefined,
+        bankAccount: editStaffBank.trim() || undefined,
+        active: editStaffActive,
+      });
+
+      if (!res.ok) {
+        setEditStaffError(res.error || 'No se pudieron actualizar los datos.');
+        return;
+      }
+
+      showToast('Datos y credenciales actualizados correctamente.', 'success');
+      if (editStaffPassword && editStaffUsername.trim()) {
+        setShareCredsModal({
+          fullName: editStaffName.trim(),
+          username: editStaffUsername.trim().toLowerCase(),
+          password: editStaffPassword,
+          role: editStaffRole,
+          phone: editStaffPhone.trim(),
+        });
+      }
+      setEditingStaff(null);
+    } finally {
+      setSavingEditStaff(false);
+    }
   };
 
   // Commission Calculations for Staff
@@ -246,33 +317,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   });
 
-  const handleSaveStaff = (e: React.FormEvent) => {
+  const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newStaffName || !newStaffPhone) return;
-    addStaff({
-      fullName: newStaffName,
-      role: newStaffRole,
-      phone: newStaffPhone,
-      email: newStaffEmail,
-      active: true,
-      commissionPercentage: Number(newStaffCommission),
-      specialty: newStaffSpecialty,
-      baseSalary: Number(newStaffBaseSalary),
-      payrollFrequency: newStaffFreq,
-      nssIMSS: newStaffNss.trim() || undefined,
-      curp: newStaffCurp.trim().toUpperCase() || undefined,
-      bankAccount: newStaffBank.trim() || undefined,
-    });
-    showToast(`Integrante ${newStaffName} registrado correctamente.`, 'success');
-    setNewStaffName('');
-    setNewStaffPhone('');
-    setNewStaffEmail('');
-    setNewStaffSpecialty('');
-    setNewStaffBaseSalary(3500);
-    setNewStaffNss('');
-    setNewStaffCurp('');
-    setNewStaffBank('');
-    setShowAddStaff(false);
+    setNewStaffError(null);
+    if (!newStaffName.trim() || !newStaffPhone.trim()) {
+      setNewStaffError('Nombre completo y teléfono WhatsApp son obligatorios.');
+      return;
+    }
+    if (!newStaffUsername.trim() || !/^[a-zA-Z0-9._-]{3,32}$/.test(newStaffUsername.trim())) {
+      setNewStaffError('El usuario debe tener entre 3 y 32 caracteres (letras, números, punto, guion o guion bajo).');
+      return;
+    }
+    if (!newStaffPassword || !newPwdStrength.isStrongEnough) {
+      setNewStaffError('Crea o genera una contraseña segura (mínimo 8 caracteres con mayúsculas, minúsculas y números o símbolos).');
+      return;
+    }
+
+    setSavingNewStaff(true);
+    try {
+      const cleanUser = newStaffUsername.trim().toLowerCase();
+      const createdPwd = newStaffPassword;
+      const createdName = newStaffName.trim();
+      const createdPhone = newStaffPhone.trim();
+      const createdRole = newStaffRole;
+
+      const res = await saveUserAccount({
+        fullName: createdName,
+        username: cleanUser,
+        password: createdPwd,
+        role: createdRole,
+        phone: createdPhone,
+        email: newStaffEmail,
+        active: true,
+        commissionPercentage: Number(newStaffCommission),
+        specialty: newStaffSpecialty,
+        baseSalary: Number(newStaffBaseSalary),
+        payrollFrequency: newStaffFreq,
+        nssIMSS: newStaffNss.trim() || undefined,
+        curp: newStaffCurp.trim().toUpperCase() || undefined,
+        bankAccount: newStaffBank.trim() || undefined,
+      });
+
+      if (!res.ok) {
+        setNewStaffError(res.error || 'No se pudo registrar el usuario.');
+        return;
+      }
+
+      showToast(`Usuario @${cleanUser} creado con acceso privado.`, 'success');
+      setShareCredsModal({
+        fullName: createdName,
+        username: cleanUser,
+        password: createdPwd,
+        role: createdRole,
+        phone: createdPhone,
+      });
+
+      setNewStaffName('');
+      setNewStaffUsername('');
+      setUsernameTouched(false);
+      setNewStaffPassword('');
+      setShowNewStaffPwd(false);
+      setNewStaffPhone('');
+      setNewStaffEmail('');
+      setNewStaffSpecialty('');
+      setNewStaffBaseSalary(3500);
+      setNewStaffNss('');
+      setNewStaffCurp('');
+      setNewStaffBank('');
+      setShowAddStaff(false);
+    } finally {
+      setSavingNewStaff(false);
+    }
   };
 
   const handleSaveSettings = (e: React.FormEvent) => {
@@ -712,74 +827,195 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* SUBTAB: KANBAN IN ADMIN */}
       {subTab === 'kanban' && <KanbanBoard />}
 
-      {/* SUBTAB: STAFF & COMMISSIONS */}
+      {/* SUBTAB: STAFF, USERS & CREDENTIALS */}
       {subTab === 'staff' && (
         <div className="space-y-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-extrabold text-lg text-[#010101]">Gestión de Personal & Comisiones</h3>
-              <p className="text-xs text-neutral-500">Mecánicos, Recepción y Asignación de Comisiones</p>
+              <h3 className="font-extrabold text-lg text-[#010101]">Personal, Usuarios & Credenciales</h3>
+              <p className="text-xs text-neutral-500">
+                Registra empleados o clientes con acceso privado, contraseña segura y envío directo por WhatsApp
+              </p>
             </div>
             <button
-              onClick={() => setShowAddStaff(!showAddStaff)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition shadow-xs"
+              type="button"
+              onClick={() => {
+                setShowAddStaff(!showAddStaff);
+                setNewStaffError(null);
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition shadow-xs cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>{showAddStaff ? 'Cerrar Formulario' : 'Nuevo Integrante'}</span>
+              <UserPlus className="w-4 h-4" />
+              <span>{showAddStaff ? 'Cerrar Formulario' : 'Registrar Usuario / Empleado'}</span>
             </button>
           </div>
 
           {showAddStaff && (
-            <form onSubmit={handleSaveStaff} className="p-4 rounded-xl bg-white border border-neutral-200 space-y-3">
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#010101]">Registrar Usuario de Personal</h4>
+            <form onSubmit={handleSaveStaff} className="p-5 rounded-2xl bg-white border border-neutral-200 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+                <div>
+                  <h4 className="font-extrabold text-sm text-[#010101]">Alta de Usuario y Credenciales de Acceso</h4>
+                  <p className="text-[11px] text-neutral-500">
+                    La contraseña se cifrará de forma segura y podrás enviarla por WhatsApp al guardar.
+                  </p>
+                </div>
+              </div>
+
+              {newStaffError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-[#DD040F] font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{newStaffError}</span>
+                </div>
+              )}
+
+              {/* Credenciales Privadas Block */}
+              <div className="p-4 rounded-xl bg-[#010101] text-white space-y-3">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#DD040F]">
+                  <KeyRound className="w-4 h-4" />
+                  <span>Credenciales Privadas de Acceso</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-300 mb-1">
+                      Nombre Completo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newStaffName}
+                      onChange={(e) => {
+                        setNewStaffName(e.target.value);
+                        if (!usernameTouched) {
+                          setNewStaffUsername(suggestUsernameFromName(e.target.value));
+                        }
+                      }}
+                      placeholder="Ej. Martín Becerra"
+                      className="w-full p-2.5 bg-[#141414] border border-neutral-700 rounded-xl text-xs text-white focus:outline-hidden focus:border-[#DD040F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-300 mb-1">
+                      Usuario de Acceso *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newStaffUsername}
+                      onChange={(e) => {
+                        setUsernameTouched(true);
+                        setNewStaffUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''));
+                      }}
+                      placeholder="ej. martin.becerra"
+                      className="w-full p-2.5 bg-[#141414] border border-neutral-700 rounded-xl text-xs font-mono text-white focus:outline-hidden focus:border-[#DD040F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-300 mb-1">
+                      Rol Asignado *
+                    </label>
+                    <select
+                      value={newStaffRole}
+                      onChange={(e) => setNewStaffRole(e.target.value as UserRole)}
+                      className="w-full p-2.5 bg-[#141414] border border-neutral-700 rounded-xl text-xs font-bold text-white focus:outline-hidden focus:border-[#DD040F]"
+                    >
+                      <option value="mechanic">Mecánico / Técnico</option>
+                      <option value="reception">Recepción / Asesor</option>
+                      <option value="brand_control">Control de Marcas</option>
+                      <option value="warehouse">Almacén / Refacciones</option>
+                      <option value="admin">Administrador (Acceso Total)</option>
+                      <option value="client">Portal Cliente (Consulta Privada)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Secure Password Generator & Strength Meter */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-semibold text-neutral-300">
+                        Contraseña Segura *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewStaffPassword(generateSecurePassword(12));
+                          setShowNewStaffPwd(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-[10px] font-extrabold text-white transition cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Generar Clave Segura</span>
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showNewStaffPwd ? 'text' : 'password'}
+                        required
+                        value={newStaffPassword}
+                        onChange={(e) => setNewStaffPassword(e.target.value)}
+                        placeholder="Mínimo 8 caracteres seguros..."
+                        className="w-full p-2.5 pr-10 bg-[#141414] border border-neutral-700 rounded-xl text-xs font-mono text-white focus:outline-hidden focus:border-[#DD040F]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewStaffPwd((p) => !p)}
+                        className="absolute right-3 top-2.5 text-neutral-400 hover:text-white cursor-pointer"
+                        title={showNewStaffPwd ? 'Ocultar' : 'Mostrar'}
+                      >
+                        {showNewStaffPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    {newStaffPassword && (
+                      <div className="mt-2 space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-neutral-400">Seguridad:</span>
+                          <span className={`font-bold ${newPwdStrength.isStrongEnough ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {newPwdStrength.label}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {[1, 2, 3, 4, 5].map((lvl) => (
+                            <div
+                              key={lvl}
+                              className={`h-1.5 rounded-full ${
+                                newPwdStrength.score >= lvl ? newPwdStrength.barColor : 'bg-neutral-700'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-neutral-400">
+                          <span className={newPwdStrength.checks.minLength ? 'text-emerald-400' : ''}>• 8+ car.</span>
+                          <span className={newPwdStrength.checks.hasUpper ? 'text-emerald-400' : ''}>• Mayús.</span>
+                          <span className={newPwdStrength.checks.hasLower ? 'text-emerald-400' : ''}>• Minús.</span>
+                          <span className={newPwdStrength.checks.hasNumber ? 'text-emerald-400' : ''}>• Número</span>
+                          <span className={newPwdStrength.checks.hasSymbol ? 'text-emerald-400' : ''}>• Símbolo</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-300 mb-1">
+                      Teléfono WhatsApp del Usuario * (para enviar credenciales)
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={newStaffPhone}
+                      onChange={(e) => setNewStaffPhone(e.target.value)}
+                      placeholder="+52 442..."
+                      className="w-full p-2.5 bg-[#141414] border border-neutral-700 rounded-xl text-xs font-mono text-white focus:outline-hidden focus:border-[#DD040F]"
+                    />
+                    <p className="text-[10px] text-neutral-400 mt-1.5">
+                      Al guardar el registro se abrirá el botón directo para enviar usuario, contraseña y link al WhatsApp del empleado.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Additional Staff / Payroll Info */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Nombre Completo *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newStaffName}
-                    onChange={(e) => setNewStaffName(e.target.value)}
-                    placeholder="Ej. Martín Becerra"
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Rol en Taller</label>
-                  <select
-                    value={newStaffRole}
-                    onChange={(e) => setNewStaffRole(e.target.value as any)}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-bold text-[#010101]"
-                  >
-                    <option value="mechanic">Mecánico / Técnico</option>
-                    <option value="reception">Recepción / Asesor</option>
-                    <option value="warehouse">Almacén / Refacciones</option>
-                    <option value="brand_control">Control de Marcas</option>
-                    <option value="admin">Administrador</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">% Comisión por Mano de Obra</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={newStaffCommission}
-                    onChange={(e) => setNewStaffCommission(Number(e.target.value))}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono text-[#010101]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Teléfono WhatsApp *</label>
-                  <input
-                    type="tel"
-                    required
-                    value={newStaffPhone}
-                    onChange={(e) => setNewStaffPhone(e.target.value)}
-                    placeholder="+52 442..."
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Correo Electrónico</label>
                   <input
@@ -791,13 +1027,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Especialidad Técnica</label>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Especialidad / Puesto</label>
                   <input
                     type="text"
                     value={newStaffSpecialty}
                     onChange={(e) => setNewStaffSpecialty(e.target.value)}
                     placeholder="Ej. Motores 4T, Frenos ABS"
                     className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs text-[#010101]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">% Comisión por Mano de Obra</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={newStaffCommission}
+                    onChange={(e) => setNewStaffCommission(Number(e.target.value))}
+                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-200 rounded-lg text-xs font-mono text-[#010101]"
                   />
                 </div>
                 <div>
@@ -853,25 +1100,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   />
                 </div>
               </div>
-              <div className="flex justify-end pt-2">
+              <div className="flex justify-end pt-2 border-t border-neutral-100">
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                  disabled={savingNewStaff}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-60"
                 >
-                  Guardar Integrante
+                  <KeyRound className="w-3.5 h-3.5 text-[#DD040F]" />
+                  <span>{savingNewStaff ? 'Creando usuario...' : 'Guardar Usuario y Preparar WhatsApp'}</span>
                 </button>
               </div>
             </form>
           )}
 
-          {/* Staff Table with Commissions */}
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-hidden">
-            <table className="w-full text-left text-xs">
+          {/* Staff Table with Credentials & Commissions */}
+          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xs overflow-x-auto">
+            <table className="w-full text-left text-xs min-w-[780px]">
               <thead className="bg-[#F8F9FA] border-b border-neutral-200 font-bold text-neutral-500 uppercase tracking-wider text-[11px]">
                 <tr>
-                  <th className="p-3">Nombre</th>
+                  <th className="p-3">Nombre & Usuario</th>
                   <th className="p-3 text-center">Rol</th>
-                  <th className="p-3">Especialidad / Contacto</th>
+                  <th className="p-3 text-center">Acceso</th>
+                  <th className="p-3">Especialidad / WhatsApp</th>
                   <th className="p-3 text-center">% Comisión</th>
                   <th className="p-3 text-right">Comisión Generada</th>
                   <th className="p-3 text-center">Trabajos</th>
@@ -881,14 +1131,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <tbody className="divide-y divide-neutral-100">
                 {staffCommissions.map((m) => (
                   <tr key={m.id} className="hover:bg-neutral-50">
-                    <td className="p-3 font-bold text-[#010101]">{m.fullName}</td>
+                    <td className="p-3">
+                      <p className="font-bold text-[#010101]">{m.fullName}</p>
+                      {m.username ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-neutral-500">
+                          <KeyRound className="w-2.5 h-2.5 text-[#DD040F]" />@{m.username}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-amber-600 font-semibold">Sin usuario asignado</span>
+                      )}
+                    </td>
                     <td className="p-3 text-center">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#010101] text-white uppercase">
-                        {m.role}
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#010101] text-white">
+                        {ROLE_LABELS[m.role] || m.role}
                       </span>
                     </td>
+                    <td className="p-3 text-center">
+                      {m.active ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          Activo
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-[#DD040F] border border-red-200">
+                          Suspendido
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 text-neutral-600">
-                      <p>{m.specialty || 'General'}</p>
+                      <p className="truncate max-w-[200px]">{m.specialty || 'General'}</p>
                       <p className="text-[10px] text-neutral-400 font-mono">{m.phone}</p>
                     </td>
                     <td className="p-3 text-center font-mono font-bold text-[#010101]">{m.commissionPercentage}%</td>
@@ -899,26 +1169,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <td className="p-3 text-center">
                       <div className="flex items-center justify-center gap-1">
                         <button
+                          type="button"
                           onClick={() => setViewingStaff(m)}
                           className="p-1.5 bg-[#010101] text-white rounded-lg text-xs hover:bg-neutral-800 transition cursor-pointer"
-                          title="Ver perfil de integrante"
+                          title="Ver perfil"
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => openEditStaff(m)}
                           className="p-1.5 bg-neutral-100 hover:bg-neutral-200 text-[#010101] rounded-lg text-xs transition cursor-pointer"
-                          title="Editar integrante y comisiones"
+                          title="Editar usuario, rol o cambiar contraseña"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => setConfirmItemDelete({ type: 'staff', id: m.id, label: m.fullName })}
-                          className="p-1.5 bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] rounded-lg text-xs transition cursor-pointer"
-                          title="Eliminar de personal"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {authUser?.id !== m.id && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmItemDelete({ type: 'staff', id: m.id, label: m.fullName })}
+                            className="p-1.5 bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-400 hover:text-[#DD040F] rounded-lg text-xs transition cursor-pointer"
+                            title="Eliminar usuario"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1757,9 +2032,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <strong className="text-[#010101] text-sm">{viewingStaff.fullName}</strong>
                 </div>
                 <div className="flex justify-between items-center">
+                  <span className="text-neutral-400 font-semibold">Usuario de Acceso:</span>
+                  <span className="font-mono font-bold text-[#010101]">
+                    {viewingStaff.username ? `@${viewingStaff.username}` : 'Sin asignar'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
                   <span className="text-neutral-400 font-semibold">Rol Asignado:</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#010101] text-white uppercase">
-                    {viewingStaff.role}
+                    {ROLE_LABELS[viewingStaff.role] || viewingStaff.role}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -1797,20 +2078,102 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Modal Editar Integrante */}
+      {/* Modal Editar Integrante & Credenciales */}
       {editingStaff && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/85 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-neutral-300 overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 bg-[#010101] text-white">
-              <h3 className="font-bold text-sm text-white">Editar Integrante de Personal</h3>
+          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-2xl border border-neutral-300">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-[#010101] text-white sticky top-0 z-10">
+              <h3 className="font-bold text-sm text-white">Editar Usuario y Credenciales</h3>
               <button
+                type="button"
                 onClick={() => setEditingStaff(null)}
                 className="p-1 rounded-lg text-neutral-400 hover:text-white transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveEditStaff} className="p-5 space-y-3">
+            <form onSubmit={handleSaveEditStaff} className="p-5 space-y-4">
+              {editStaffError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-[#DD040F] font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editStaffError}</span>
+                </div>
+              )}
+
+              {/* Credenciales y Estado */}
+              <div className="p-3.5 rounded-xl bg-[#010101] text-white space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#DD040F] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" /> Acceso y Contraseña
+                  </span>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editStaffActive}
+                      onChange={(e) => setEditStaffActive(e.target.checked)}
+                      className="accent-[#DD040F]"
+                    />
+                    <span>{editStaffActive ? 'Cuenta Activa' : 'Cuenta Suspendida'}</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-300 mb-1">
+                      Usuario de Acceso
+                    </label>
+                    <input
+                      type="text"
+                      value={editStaffUsername}
+                      onChange={(e) => setEditStaffUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+                      placeholder="usuario"
+                      className="w-full p-2 bg-[#141414] border border-neutral-700 rounded-lg text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-semibold text-neutral-300">
+                        Nueva Contraseña (opcional)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditStaffPassword(generateSecurePassword(12));
+                          setShowEditStaffPwd(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#DD040F] hover:bg-[#b5030c] text-[10px] font-bold text-white cursor-pointer"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" /> Generar
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showEditStaffPwd ? 'text' : 'password'}
+                        value={editStaffPassword}
+                        onChange={(e) => setEditStaffPassword(e.target.value)}
+                        placeholder="Dejar vacío para conservar actual"
+                        className="w-full p-2 pr-9 bg-[#141414] border border-neutral-700 rounded-lg text-xs font-mono text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowEditStaffPwd((p) => !p)}
+                        className="absolute right-2.5 top-2 text-neutral-400 hover:text-white cursor-pointer"
+                      >
+                        {showEditStaffPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {editStaffPassword && (
+                      <div className="mt-1.5 flex items-center justify-between text-[10px]">
+                        <span className="text-neutral-400">Nivel:</span>
+                        <span className={`font-bold ${editPwdStrength.isStrongEnough ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {editPwdStrength.label}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Nombre Completo *</label>
@@ -1826,14 +2189,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Rol</label>
                   <select
                     value={editStaffRole}
-                    onChange={(e) => setEditStaffRole(e.target.value as any)}
+                    onChange={(e) => setEditStaffRole(e.target.value as UserRole)}
                     className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs font-bold text-[#010101]"
                   >
                     <option value="mechanic">Mecánico / Técnico</option>
                     <option value="reception">Recepción / Asesor</option>
-                    <option value="warehouse">Almacén / Refacciones</option>
                     <option value="brand_control">Control de Marcas</option>
+                    <option value="warehouse">Almacén / Refacciones</option>
                     <option value="admin">Administrador</option>
+                    <option value="client">Portal Cliente</option>
                   </select>
                 </div>
                 <div>
@@ -1936,12 +2300,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-xl text-xs font-bold cursor-pointer transition shadow-xs"
+                  disabled={savingEditStaff}
+                  className="px-5 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-xl text-xs font-bold cursor-pointer transition shadow-xs disabled:opacity-60"
                 >
-                  Guardar Cambios
+                  {savingEditStaff ? 'Guardando...' : 'Guardar Cambios'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Compartir Credenciales al WhatsApp del Nuevo Empleado */}
+      {shareCredsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/85 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-[#010101] text-white">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <h3 className="font-bold text-sm">Credenciales Listas para Compartir</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareCredsModal(null);
+                  setCopiedCredsMsg(false);
+                }}
+                className="p-1 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-neutral-600">
+                La cuenta de <strong className="text-[#010101]">{shareCredsModal.fullName}</strong> fue creada con contraseña cifrada. Compártele sus datos de acceso ahora (por seguridad, la contraseña no se volverá a mostrar después de cerrar esta ventana):
+              </p>
+
+              <div className="p-4 rounded-xl bg-[#F8F9FA] border border-neutral-200 space-y-2 font-mono">
+                <div className="flex justify-between">
+                  <span className="text-neutral-500 font-sans">Rol:</span>
+                  <strong className="text-[#010101] font-sans">{ROLE_LABELS[shareCredsModal.role]}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500 font-sans">Usuario:</span>
+                  <strong className="text-[#010101]">{shareCredsModal.username}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500 font-sans">Contraseña:</span>
+                  <strong className="text-[#DD040F]">{shareCredsModal.password}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500 font-sans">WhatsApp:</span>
+                  <span className="text-[#010101]">{shareCredsModal.phone}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <a
+                  href={buildWhatsAppCredentialsUrl({
+                    ...shareCredsModal,
+                    appUrl: window.location.origin,
+                    workshopName: settings.workshopName || 'QROMOTOS',
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition shadow-md"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Enviar Credenciales por WhatsApp</span>
+                </a>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const text = `Acceso ${settings.workshopName || 'QROMOTOS'}\nNombre: ${shareCredsModal.fullName}\nRol: ${ROLE_LABELS[shareCredsModal.role]}\nUsuario: ${shareCredsModal.username}\nContraseña: ${shareCredsModal.password}\nEnlace: ${window.location.origin}`;
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        setCopiedCredsMsg(true);
+                        setTimeout(() => setCopiedCredsMsg(false), 2500);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-[#010101] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedCredsMsg ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCredsMsg ? '¡Copiado!' : 'Copiar Credenciales'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareCredsModal(null);
+                      setCopiedCredsMsg(false);
+                    }}
+                    className="py-2.5 px-4 rounded-xl bg-[#010101] hover:bg-neutral-800 text-white font-bold text-xs cursor-pointer"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1993,7 +2452,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-[#DD040F]" />
                 <div>
-                  <h3 className="font-bold text-sm">Script SQL Completo para Supabase (17 Tablas + Datos de Muestra)</h3>
+                  <h3 className="font-bold text-sm">Script SQL Completo para Supabase (19 Tablas + Auth Cifrada + Datos de Muestra)</h3>
                   <p className="text-[11px] text-neutral-400">
                     Pega este script en Supabase SQL Editor y ejecútalo una sola vez.
                   </p>
@@ -2129,10 +2588,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirmItemDelete.type === 'staff') deleteStaff(confirmItemDelete.id);
-                    else if (confirmItemDelete.type === 'order') deleteServiceOrder(confirmItemDelete.id);
-                    else if (confirmItemDelete.type === 'profeco') deleteProfecoContract(confirmItemDelete.id);
+                  onClick={async () => {
+                    if (confirmItemDelete.type === 'staff') {
+                      const res = await deleteUserAccount(confirmItemDelete.id);
+                      if (!res.ok) {
+                        showToast(res.error || 'No se pudo eliminar el usuario.', 'error');
+                        setConfirmItemDelete(null);
+                        return;
+                      }
+                    } else if (confirmItemDelete.type === 'order') {
+                      deleteServiceOrder(confirmItemDelete.id);
+                    } else if (confirmItemDelete.type === 'profeco') {
+                      deleteProfecoContract(confirmItemDelete.id);
+                    }
                     showToast(`${confirmItemDelete.label} eliminado.`, 'info');
                     setConfirmItemDelete(null);
                   }}

@@ -27,6 +27,7 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
   activeModule = 'status',
 }) => {
   const {
+    authUser,
     orders,
     settings,
     toggleItemApproval,
@@ -42,12 +43,26 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
     }
   }, [activeModule]);
 
-  // PRIVACY: Never pre-fill a real customer's plate or fall back to orders[0].
+  // PRIVACY: Never pre-fill another customer's plate or fall back to orders[0].
+  const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [ratingStars, setRatingStars] = useState(5);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
   const [pdfOrder, setPdfOrder] = useState<ServiceOrder | null>(null);
+
+  // Si el usuario autenticado es un cliente con teléfono registrado que coincide con una orden propia, ofrecer acceso rápido a su propia moto
+  const ownClientOrder = useMemo(() => {
+    if (!authUser || authUser.role !== 'client') return null;
+    const myDigits = (authUser.phone || '').replace(/[^0-9]/g, '').slice(-10);
+    if (myDigits.length < 10) return null;
+    return (
+      orders.find((o) => {
+        const orderDigits = (o.customerPhone || '').replace(/[^0-9]/g, '').slice(-10);
+        return orderDigits === myDigits;
+      }) || null
+    );
+  }, [authUser, orders]);
 
   const matchedOrder = useMemo(() => {
     const raw = searchTerm.trim();
@@ -73,6 +88,11 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
       }) || null
     );
   }, [orders, searchTerm]);
+
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSearchTerm(searchInput.trim());
+  };
 
   useEffect(() => {
     setRatingSubmitted(false);
@@ -145,17 +165,31 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="text-[#DD040F] font-extrabold text-xs uppercase tracking-widest block">
-              Portal del Cliente • Consulta Privada
+              Portal del Cliente • Acceso Privado Cerrado
             </span>
             <h2 className="text-xl sm:text-2xl font-black mt-1">
               Seguimiento de tu Motocicleta en Vivo
             </h2>
             <p className="text-xs text-[#AAA8A9] mt-1">
-              {settings.workshopName} • Consulta avance, autoriza presupuestos y accede a tu carnet de mantenimiento.
+              {settings.workshopName} • Consulta tu estatus por placa, folio de orden, VIN o teléfono.
             </p>
           </div>
 
           <div className="flex items-center gap-2">
+            {ownClientOrder && !matchedOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  const key = ownClientOrder.motorcycleInfo.plate || formatOrderFolio(ownClientOrder);
+                  setSearchInput(key);
+                  setSearchTerm(key);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white text-[#010101] hover:bg-neutral-200 text-xs font-bold transition cursor-pointer"
+              >
+                <Bike className="w-3.5 h-3.5 text-[#DD040F]" />
+                <span>Ver Mi Moto</span>
+              </button>
+            )}
             <a
               href={`https://wa.me/${settings.whatsapp.replace(/[^0-9]/g, '')}`}
               target="_blank"
@@ -168,29 +202,47 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
           </div>
         </div>
 
-        {/* Private Plate / Folio / VIN Lookup Input */}
-        <div className="mt-5 pt-4 border-t border-neutral-800 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[220px]">
-            <input
-              type="text"
-              placeholder="Ingresa tu Placa exacta, Folio (ej. OS-1001) o VIN..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full px-4 py-2.5 pl-10 pr-9 bg-[#141414] border border-neutral-700 rounded-xl text-white text-xs sm:text-sm font-mono placeholder:text-neutral-500 focus:outline-hidden focus:border-[#DD040F]"
-            />
-            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-2.5 p-0.5 text-neutral-400 hover:text-white cursor-pointer"
-                title="Limpiar consulta"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+        {/* Private Plate / Folio / VIN / Phone Lookup Form */}
+        <form onSubmit={handleLookupSubmit} className="mt-5 pt-4 border-t border-neutral-800 space-y-2.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="relative flex-1">
+              <input
+                type="text"
+                placeholder="Ingresa tu Placa exacta, Folio (ej. OS-1001), VIN o Teléfono (10 dígitos)..."
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setSearchTerm(e.target.value);
+                }}
+                className="w-full px-4 py-2.5 pl-10 pr-9 bg-[#141414] border border-neutral-700 rounded-xl text-white text-xs sm:text-sm font-mono placeholder:text-neutral-500 focus:outline-hidden focus:border-[#DD040F]"
+              />
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearchTerm('');
+                  }}
+                  className="absolute right-2.5 top-2.5 p-0.5 text-neutral-400 hover:text-white cursor-pointer"
+                  title="Limpiar consulta"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="px-5 py-2.5 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+            >
+              Consultar Estatus
+            </button>
           </div>
-        </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#AAA8A9]">
+            <Lock className="w-3 h-3 text-[#DD040F]" />
+            <span>Consulta 100% privada: únicamente se muestra la motocicleta que coincida exactamente con tu Placa, Folio, VIN o Teléfono.</span>
+          </div>
+        </form>
       </div>
 
       {/* CONTACT TAB: always accessible without needing to look up an order */}

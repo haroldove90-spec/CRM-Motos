@@ -31,6 +31,8 @@ import {
   ShoppingCart,
   Boxes,
   HeartHandshake,
+  UserCircle,
+  ArrowLeft,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -45,6 +47,10 @@ interface SidebarProps {
   activeModule: string;
   onSelectModule: (moduleId: string) => void;
   onLogout: () => void;
+  isAdminUser?: boolean;
+  onReturnToAdmin?: () => void;
+  userName?: string;
+  username?: string;
 }
 
 export const getNavItemsForRole = (role: UserRole): NavItem[] => {
@@ -58,11 +64,12 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'payroll', label: 'Nómina Formal e IMSS', icon: Building2 },
         { id: 'warranties', label: 'Marcas & Garantías B2B', icon: Tag },
         { id: 'kanban', label: 'Tablero OS', icon: KanbanSquare },
-        { id: 'staff', label: 'Personal & Comisiones', icon: Users },
+        { id: 'staff', label: 'Personal & Usuarios', icon: Users },
         { id: 'profeco', label: 'Contratos PROFECO', icon: ShieldCheck },
         { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
         { id: 'reports', label: 'Reportes & Rentabilidad', icon: BarChart3 },
         { id: 'settings', label: 'Ajustes & Supabase', icon: Settings },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'reception':
       return [
@@ -77,6 +84,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'billing', label: 'Cotización & Cobro', icon: Receipt },
         { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },
         { id: 'campaigns', label: 'Campañas WhatsApp', icon: MessageCircle },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'mechanic':
       return [
@@ -86,6 +94,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'parts_req', label: 'Pedir Refacciones', icon: PackageCheck },
         { id: 'reentries', label: 'Garantías & Reingresos', icon: ShieldCheck },
         { id: 'quality', label: 'Pruebas & Calidad', icon: CheckCircle2 },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'brand_control':
       return [
@@ -95,6 +104,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'bds', label: 'BDS', icon: Tag, badge: 'BDS' },
         { id: 'veloci', label: 'Veloci', icon: Tag, badge: 'VELOCI' },
         { id: 'carabela', label: 'Carabela', icon: Tag, badge: 'CARABELA' },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'warehouse':
       return [
@@ -105,6 +115,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'division', label: 'Taller vs Mostrador', icon: Boxes },
         { id: 'audit', label: 'Conteo Físico vs Sistema', icon: CheckCircle2 },
         { id: 'low_stock', label: 'Alertas Bajo Stock', icon: AlertTriangle },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     case 'client':
       return [
@@ -113,6 +124,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'carnet', label: 'Carnet de Servicio', icon: BookOpen },
         { id: 'complaints', label: 'Quejas & Satisfacción', icon: HeartHandshake },
         { id: 'contact', label: 'Soporte & Garantía', icon: ShieldCheck },
+        { id: 'profile', label: 'Mi Perfil', icon: UserCircle },
       ];
     default:
       return [];
@@ -124,6 +136,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeModule,
   onSelectModule,
   onLogout,
+  isAdminUser = false,
+  onReturnToAdmin,
+  userName,
+  username,
 }) => {
   const items = getNavItemsForRole(currentRole);
 
@@ -142,6 +158,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {currentRole === 'warehouse' && 'Almacén & Refacciones'}
           {currentRole === 'client' && 'Portal de Clientes'}
         </h2>
+        {userName && (
+          <p className="text-[11px] text-neutral-400 mt-1 truncate">
+            {userName} {username ? <span className="font-mono text-neutral-500">(@{username})</span> : null}
+          </p>
+        )}
       </div>
 
       {/* Nav List */}
@@ -174,13 +195,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Bottom Session Footer */}
-      <div className="p-3 border-t border-[#AAA8A9]/20">
+      <div className="p-3 border-t border-[#AAA8A9]/20 space-y-1.5">
+        {isAdminUser && currentRole !== 'admin' && onReturnToAdmin && (
+          <button
+            type="button"
+            onClick={onReturnToAdmin}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-[#DD040F]/20 hover:bg-[#DD040F] border border-[#DD040F]/40 transition cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Volver a Administrador</span>
+          </button>
+        )}
+
         <button
+          type="button"
           onClick={onLogout}
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#AAA8A9] hover:text-[#DD040F] hover:bg-[#141414] transition cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
-          <span>Cambiar de Rol</span>
+          <span>Cerrar Sesión</span>
         </button>
       </div>
     </aside>

@@ -93,6 +93,7 @@ export function staffToRow(u: StaffUser, isSample = false): Record<string, unkno
   return {
     id: u.id,
     full_name: u.fullName,
+    username: u.username ? u.username.trim().toLowerCase() : null,
     role: u.role,
     phone: u.phone,
     email: u.email,
@@ -113,10 +114,13 @@ export function rowToStaff(r: Record<string, any>): StaffUser {
   return {
     id: r.id,
     fullName: r.full_name || '',
+    username: r.username || undefined,
     role: r.role || 'mechanic',
     phone: r.phone || '',
     email: r.email || '',
     active: Boolean(r.active ?? true),
+    hasCredentials: Boolean(r.username),
+    lastLoginAt: r.last_login_at || undefined,
     commissionPercentage: Number(r.commission_percentage || 0),
     specialty: r.specialty || '',
     jobsCompleted: Number(r.jobs_completed || 0),

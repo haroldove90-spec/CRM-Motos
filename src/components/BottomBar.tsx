@@ -29,9 +29,28 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   if (currentRole === 'brand_control') {
     return (
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#010101]/95 backdrop-blur-md border-t border-[#AAA8A9]/20 px-2 py-2 shadow-2xl select-none pb-safe">
-        <div className="flex items-center justify-between sm:justify-center gap-1.5 overflow-x-auto no-scrollbar max-w-2xl mx-auto">
+        <div className="flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto no-scrollbar max-w-2xl mx-auto">
           {items.map((item) => {
             const isActive = activeModule === item.id;
+            if (item.id === 'profile') {
+              const ProfileIcon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => onSelectModule(item.id)}
+                  className={`shrink-0 min-w-[58px] py-2 px-2 rounded-xl transition flex items-center justify-center gap-1 cursor-pointer ${
+                    isActive
+                      ? 'bg-[#DD040F] text-white ring-2 ring-[#DD040F]/60 font-black'
+                      : 'bg-[#141414] text-[#AAA8A9] hover:text-white hover:bg-[#202020] border border-neutral-800'
+                  }`}
+                  title={item.label}
+                >
+                  <ProfileIcon className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-bold">Perfil</span>
+                </button>
+              );
+            }
+
             const style = BRAND_STYLES[item.id] || {
               activeBg: 'bg-[#DD040F]',
               text: 'text-white',
@@ -43,7 +62,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
               <button
                 key={item.id}
                 onClick={() => onSelectModule(item.id)}
-                className={`flex-1 min-w-[54px] sm:min-w-[70px] py-2 px-1 rounded-xl transition flex flex-col items-center justify-center cursor-pointer ${
+                className={`shrink-0 flex-1 min-w-[60px] sm:min-w-[70px] py-2 px-1.5 rounded-xl transition flex flex-col items-center justify-center cursor-pointer ${
                   isActive
                     ? `${style.activeBg} ${style.text} ${style.activeRing} font-black scale-102`
                     : 'bg-[#141414] text-[#AAA8A9] hover:text-white hover:bg-[#202020] border border-neutral-800'

@@ -220,6 +220,48 @@ export async function supabaseDeleteByIds(
   return { ok: true, error: null, status: 200 };
 }
 
+export async function supabaseRpc<T = Record<string, unknown>>(
+  config: SupabaseConfig,
+  fnName: string,
+  params: Record<string, unknown> = {}
+): Promise<{ data: T | null; error: string | null; code?: string; status: number }> {
+  const safeFn = encodeURIComponent(fnName);
+  const endpoint = `${config.url}/rest/v1/rpc/${safeFn}`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(config.apiKey),
+      body: JSON.stringify(params),
+    });
+
+    if (!res.ok) {
+      const rawText = await res.text().catch(() => res.statusText);
+      let message = rawText || `HTTP ${res.status}`;
+      let code: string | undefined;
+      try {
+        const parsed = JSON.parse(rawText);
+        message = parsed.message || parsed.error || message;
+        code = parsed.code;
+      } catch {
+        // keep raw text
+      }
+      return { data: null, error: message, code, status: res.status };
+    }
+
+    const text = await res.text();
+    if (!text) return { data: null, error: null, status: res.status };
+    const data = JSON.parse(text) as T;
+    return { data, error: null, status: res.status };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err.message : String(err),
+      status: 0,
+    };
+  }
+}
+
 export async function testSupabaseEndpoint(
   config: SupabaseConfig
 ): Promise<{ success: boolean; tablesReady: boolean; message: string }> {

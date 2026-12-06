@@ -1,4 +1,13 @@
-import { ServiceOrder } from '../types/crm';
+import { ServiceOrder, UserRole } from '../types/crm';
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Administrador',
+  reception: 'Recepción / Asesor',
+  brand_control: 'Control de Marcas',
+  mechanic: 'Mecánico / Técnico',
+  warehouse: 'Almacén / Refacciones',
+  client: 'Portal Cliente',
+};
 
 /**
  * Computes a SHA-256 hex digest for a role PIN using the browser Web Crypto API.
@@ -13,7 +22,6 @@ export async function hashRolePin(pin: string): Promise<string> {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  // Fallback deterministic non-plaintext hash only if subtle crypto is unavailable in a non-secure context
   let h1 = 0xdeadbeef ^ normalized.length;
   let h2 = 0x41c6ce57 ^ normalized.length;
   for (let i = 0; i < normalized.length; i++) {
@@ -30,6 +38,172 @@ export async function verifyRolePin(pin: string, expectedHash: string): Promise<
   if (!expectedHash) return true;
   const candidate = await hashRolePin(pin);
   return candidate === expectedHash;
+}
+
+/**
+ * Generates a cryptographically strong random password with uppercase, lowercase, digits and symbols.
+ */
+export function generateSecurePassword(length = 12): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '#@$%&*!?';
+  const all = upper + lower + digits + symbols;
+
+  const randomIndex = (max: number): number => {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      return arr[0] % max;
+    }
+    return Math.floor(Math.random() * max);
+  };
+
+  const chars: string[] = [
+    upper[randomIndex(upper.length)],
+    upper[randomIndex(upper.length)],
+    lower[randomIndex(lower.length)],
+    lower[randomIndex(lower.length)],
+    digits[randomIndex(digits.length)],
+    digits[randomIndex(digits.length)],
+    symbols[randomIndex(symbols.length)],
+  ];
+
+  while (chars.length < Math.max(10, length)) {
+    chars.push(all[randomIndex(all.length)]);
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
+}
+
+export interface PasswordStrengthResult {
+  score: number; // 0 to 5
+  label: string;
+  barColor: string;
+  textColor: string;
+  isStrongEnough: boolean;
+  checks: {
+    minLength: boolean;
+    hasUpper: boolean;
+    hasLower: boolean;
+    hasNumber: boolean;
+    hasSymbol: boolean;
+  };
+}
+
+export function evaluatePasswordStrength(password: string): PasswordStrengthResult {
+  const checks = {
+    minLength: password.length >= 8,
+    hasUpper: /[A-Z]/.test(password),
+    hasLower: /[a-z]/.test(password),
+    hasNumber: /[0-9]/.test(password),
+    hasSymbol: /[^A-Za-z0-9]/.test(password),
+  };
+
+  const score = Object.values(checks).filter(Boolean).length;
+
+  if (!password) {
+    return {
+      score: 0,
+      label: 'Sin contraseña',
+      barColor: 'bg-neutral-200',
+      textColor: 'text-neutral-400',
+      isStrongEnough: false,
+      checks,
+    };
+  }
+  if (score <= 2 || !checks.minLength) {
+    return {
+      score,
+      label: 'Débil',
+      barColor: 'bg-[#DD040F]',
+      textColor: 'text-[#DD040F]',
+      isStrongEnough: false,
+      checks,
+    };
+  }
+  if (score === 3) {
+    return {
+      score,
+      label: 'Media',
+      barColor: 'bg-amber-500',
+      textColor: 'text-amber-600',
+      isStrongEnough: true,
+      checks,
+    };
+  }
+  if (score === 4) {
+    return {
+      score,
+      label: 'Fuerte',
+      barColor: 'bg-emerald-500',
+      textColor: 'text-emerald-600',
+      isStrongEnough: true,
+      checks,
+    };
+  }
+  return {
+    score,
+    label: 'Muy Segura',
+    barColor: 'bg-emerald-600',
+    textColor: 'text-emerald-700',
+    isStrongEnough: true,
+    checks,
+  };
+}
+
+export function suggestUsernameFromName(fullName: string): string {
+  const cleaned = fullName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .trim();
+  if (!cleaned) return '';
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 18);
+  return `${parts[0]}.${parts[1]}`.slice(0, 22);
+}
+
+export function normalizeWhatsAppDigits(phone: string): string {
+  const digits = (phone || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `52${digits}`;
+  return digits;
+}
+
+export function buildWhatsAppCredentialsUrl(params: {
+  fullName: string;
+  username: string;
+  password: string;
+  role: UserRole;
+  phone: string;
+  appUrl: string;
+  workshopName: string;
+}): string {
+  const digits = normalizeWhatsAppDigits(params.phone);
+  const roleLabel = ROLE_LABELS[params.role] || params.role;
+  const message = [
+    `Hola *${params.fullName}*, bienvenido(a) al sistema *${params.workshopName || 'QROMOTOS'}*.`,
+    ``,
+    `Estas son tus credenciales privadas de acceso:`,
+    `• *Rol asignado:* ${roleLabel}`,
+    `• *Usuario:* ${params.username}`,
+    `• *Contraseña:* ${params.password}`,
+    `• *Acceso al sistema:* ${params.appUrl}`,
+    ``,
+    `Por tu seguridad, puedes cambiar tu contraseña en cualquier momento desde el módulo *Mi Perfil*.`,
+  ].join('\n');
+
+  const encoded = encodeURIComponent(message);
+  return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
 /**

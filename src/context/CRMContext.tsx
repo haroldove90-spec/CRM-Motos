@@ -53,6 +53,7 @@ import {
   supabaseDeleteById,
   supabaseDeleteByIds,
   supabaseDeleteWhere,
+  supabaseRpc,
   testSupabaseEndpoint,
   SUPABASE_DATA_TABLES,
 } from '../lib/supabase';
@@ -114,9 +115,50 @@ export interface InventoryEntryPayload {
   notes?: string;
 }
 
+export interface SaveUserAccountPayload {
+  id?: string;
+  fullName: string;
+  username: string;
+  password?: string;
+  role: UserRole;
+  phone: string;
+  email: string;
+  specialty?: string;
+  commissionPercentage: number;
+  baseSalary?: number;
+  payrollFrequency?: 'semanal' | 'quincenal' | 'mensual';
+  nssIMSS?: string;
+  curp?: string;
+  bankAccount?: string;
+  active?: boolean;
+}
+
+export interface UpdateOwnProfilePayload {
+  fullName: string;
+  phone: string;
+  email: string;
+  specialty?: string;
+  currentPassword?: string;
+  newPassword?: string;
+}
+
 interface CRMContextType {
   role: UserRole | null;
   setRole: (role: UserRole | null) => void;
+  authUser: StaffUser | null;
+  isAdminUser: boolean;
+  loginWithCredentials: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; needsSchema?: boolean }>;
+  logout: () => Promise<void>;
+  saveUserAccount: (
+    payload: SaveUserAccountPayload
+  ) => Promise<{ ok: boolean; staffId?: string; error?: string }>;
+  deleteUserAccount: (staffId: string) => Promise<{ ok: boolean; error?: string }>;
+  updateOwnProfile: (
+    payload: UpdateOwnProfilePayload
+  ) => Promise<{ ok: boolean; error?: string }>;
   customers: Customer[];
   motorcycles: Motorcycle[];
   orders: ServiceOrder[];
@@ -336,10 +378,15 @@ function buildDefaultAdminStaff(workshopSettings: WorkshopSettings): StaffUser {
 }
 
 export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [role, setRoleState] = useState<UserRole | null>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ROLE);
-    return (saved as UserRole) || null;
-  });
+  // Autenticación estrictamente en memoria (nunca guardar tokens ni bypass de rol en localStorage)
+  const [authUser, setAuthUser] = useState<StaffUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [role, setRoleState] = useState<UserRole | null>(null);
+
+  useEffect(() => {
+    // Limpiar clave legacy de rol en localStorage para garantizar acceso privado siempre
+    localStorage.removeItem(STORAGE_KEYS.ROLE);
+  }, []);
 
   const [isSampleDataCleared, setIsSampleDataCleared] = useState<boolean>(() => {
     return localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
@@ -352,6 +399,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Unlocked roles live in React memory only (never stored in localStorage)
   const [unlockedRoles, setUnlockedRoles] = useState<Record<string, boolean>>({});
   const lastLocalMutationRef = useRef<number>(0);
+  const authTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    authTokenRef.current = authToken;
+  }, [authToken]);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
@@ -778,15 +829,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [getActiveConfig]);
 
-  // Hidratación inicial automática al cargar la app
+  // Hidratación automática al autenticar sesión y sincronización multi-dispositivo solo si hay sesión activa
   useEffect(() => {
+    if (!authUser) return;
     void syncFromSupabase();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authUser?.id]);
 
   // Sincronización automática multi-dispositivo (polling cada 20s + al recuperar foco)
   useEffect(() => {
-    if (supabaseStatus !== 'connected') return;
+    if (!authUser || supabaseStatus !== 'connected') return;
     const intervalMs = Math.max(10, settings.autoSyncIntervalSeconds || 20) * 1000;
 
     const timer = window.setInterval(() => {
@@ -804,7 +856,240 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.clearInterval(timer);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [supabaseStatus, settings.autoSyncIntervalSeconds, syncFromSupabase]);
+  }, [authUser, supabaseStatus, settings.autoSyncIntervalSeconds, syncFromSupabase]);
+
+  // ============================================================================
+  // AUTENTICACIÓN PRIVADA, SESIÓN Y PERFIL (SUPABASE RPC + PGCRYPTO)
+  // ============================================================================
+  const loginWithCredentials = useCallback(
+    async (
+      username: string,
+      password: string
+    ): Promise<{ ok: boolean; error?: string; needsSchema?: boolean }> => {
+      const cfg = getActiveConfig();
+      if (!cfg) {
+        return {
+          ok: false,
+          error: 'No se encontró la configuración de Supabase. Verifica las variables de entorno.',
+        };
+      }
+
+      const res = await supabaseRpc<{ ok: boolean; token?: string; user?: StaffUser; error?: string }>(
+        cfg,
+        'authenticate_user',
+        {
+          p_username: username.trim().toLowerCase(),
+          p_password: password,
+        }
+      );
+
+      if (res.error) {
+        const missingFn =
+          res.status === 404 ||
+          res.code === 'PGRST202' ||
+          res.error.includes('Could not find the function') ||
+          res.error.includes('authenticate_user');
+        if (missingFn) {
+          return {
+            ok: false,
+            needsSchema: true,
+            error:
+              'Aún falta ejecutar el script SQL actualizado en tu proyecto de Supabase para activar el inicio de sesión cifrado.',
+          };
+        }
+        return { ok: false, error: `Error de conexión con el servidor: ${res.error}` };
+      }
+
+      if (!res.data || !res.data.ok || !res.data.user || !res.data.token) {
+        return { ok: false, error: res.data?.error || 'Usuario o contraseña incorrectos.' };
+      }
+
+      const authenticatedUser = res.data.user;
+      setAuthToken(res.data.token);
+      authTokenRef.current = res.data.token;
+      setAuthUser(authenticatedUser);
+      setRoleState(authenticatedUser.role);
+      setUnlockedRoles({
+        admin: authenticatedUser.role === 'admin',
+        reception: authenticatedUser.role === 'admin' || authenticatedUser.role === 'reception',
+        brand_control: authenticatedUser.role === 'admin' || authenticatedUser.role === 'brand_control',
+        mechanic: authenticatedUser.role === 'admin' || authenticatedUser.role === 'mechanic',
+        warehouse: authenticatedUser.role === 'admin' || authenticatedUser.role === 'warehouse',
+        client: true,
+      });
+
+      return { ok: true };
+    },
+    [getActiveConfig]
+  );
+
+  const logout = useCallback(async (): Promise<void> => {
+    const token = authTokenRef.current;
+    const cfg = getActiveConfig();
+    if (cfg && token) {
+      void supabaseRpc(cfg, 'logout_session', { p_token: token });
+    }
+    setAuthToken(null);
+    authTokenRef.current = null;
+    setAuthUser(null);
+    setRoleState(null);
+    setUnlockedRoles({});
+    localStorage.removeItem(STORAGE_KEYS.ROLE);
+  }, [getActiveConfig]);
+
+  const saveUserAccount = useCallback(
+    async (
+      payload: SaveUserAccountPayload
+    ): Promise<{ ok: boolean; staffId?: string; error?: string }> => {
+      const cfg = getActiveConfig();
+      const token = authTokenRef.current;
+      if (!cfg || !token) {
+        return { ok: false, error: 'Tu sesión de administrador no está activa.' };
+      }
+
+      const cleanUsername = payload.username.trim().toLowerCase();
+      const targetId = payload.id || `staff-${Date.now()}`;
+
+      const res = await supabaseRpc<{ ok: boolean; staffId?: string; username?: string; error?: string }>(
+        cfg,
+        'admin_upsert_user_account',
+        {
+          p_token: token,
+          p_staff_id: targetId,
+          p_full_name: payload.fullName.trim(),
+          p_username: cleanUsername,
+          p_password: payload.password ? payload.password : null,
+          p_role: payload.role,
+          p_phone: payload.phone.trim(),
+          p_email: payload.email.trim(),
+          p_specialty: (payload.specialty || '').trim(),
+          p_commission: Number(payload.commissionPercentage || 0),
+          p_base_salary: Number(payload.baseSalary || 0),
+          p_payroll_frequency: payload.payrollFrequency || 'quincenal',
+          p_nss_imss: (payload.nssIMSS || '').trim(),
+          p_curp: (payload.curp || '').trim().toUpperCase(),
+          p_bank_account: (payload.bankAccount || '').trim(),
+          p_active: payload.active ?? true,
+        }
+      );
+
+      if (res.error) {
+        return { ok: false, error: res.error };
+      }
+      if (!res.data?.ok) {
+        return { ok: false, error: res.data?.error || 'No se pudo guardar el usuario.' };
+      }
+
+      const finalId = res.data.staffId || targetId;
+      lastLocalMutationRef.current = Date.now();
+
+      setStaff((prev) => {
+        const exists = prev.some((s) => s.id === finalId);
+        const updatedUser: StaffUser = {
+          id: finalId,
+          fullName: payload.fullName.trim(),
+          username: cleanUsername || undefined,
+          role: payload.role,
+          phone: payload.phone.trim(),
+          email: payload.email.trim(),
+          active: payload.active ?? true,
+          hasCredentials: Boolean(cleanUsername),
+          commissionPercentage: Number(payload.commissionPercentage || 0),
+          specialty: (payload.specialty || '').trim(),
+          jobsCompleted: exists ? prev.find((s) => s.id === finalId)?.jobsCompleted || 0 : 0,
+          baseSalary: Number(payload.baseSalary || 0),
+          payrollFrequency: payload.payrollFrequency || 'quincenal',
+          nssIMSS: (payload.nssIMSS || '').trim() || undefined,
+          curp: (payload.curp || '').trim().toUpperCase() || undefined,
+          bankAccount: (payload.bankAccount || '').trim() || undefined,
+        };
+        if (exists) {
+          return prev.map((s) => (s.id === finalId ? { ...s, ...updatedUser } : s));
+        }
+        return [...prev, updatedUser];
+      });
+
+      setAuthUser((prev) => {
+        if (!prev || prev.id !== finalId) return prev;
+        return {
+          ...prev,
+          fullName: payload.fullName.trim(),
+          username: cleanUsername || prev.username,
+          phone: payload.phone.trim(),
+          email: payload.email.trim(),
+          specialty: (payload.specialty || '').trim(),
+          commissionPercentage: Number(payload.commissionPercentage || 0),
+          baseSalary: Number(payload.baseSalary || 0),
+          payrollFrequency: payload.payrollFrequency || prev.payrollFrequency,
+          nssIMSS: (payload.nssIMSS || '').trim() || prev.nssIMSS,
+          curp: (payload.curp || '').trim().toUpperCase() || prev.curp,
+          bankAccount: (payload.bankAccount || '').trim() || prev.bankAccount,
+        };
+      });
+
+      return { ok: true, staffId: finalId };
+    },
+    [getActiveConfig]
+  );
+
+  const deleteUserAccount = useCallback(
+    async (staffId: string): Promise<{ ok: boolean; error?: string }> => {
+      const cfg = getActiveConfig();
+      const token = authTokenRef.current;
+      if (!cfg || !token) {
+        return { ok: false, error: 'Tu sesión de administrador no está activa.' };
+      }
+
+      const res = await supabaseRpc<{ ok: boolean; error?: string }>(cfg, 'admin_delete_user_account', {
+        p_token: token,
+        p_staff_id: staffId,
+      });
+
+      if (res.error) return { ok: false, error: res.error };
+      if (!res.data?.ok) return { ok: false, error: res.data?.error || 'No se pudo eliminar el usuario.' };
+
+      lastLocalMutationRef.current = Date.now();
+      setStaff((prev) => prev.filter((s) => s.id !== staffId));
+      return { ok: true };
+    },
+    [getActiveConfig]
+  );
+
+  const updateOwnProfile = useCallback(
+    async (payload: UpdateOwnProfilePayload): Promise<{ ok: boolean; error?: string }> => {
+      const cfg = getActiveConfig();
+      const token = authTokenRef.current;
+      if (!cfg || !token) {
+        return { ok: false, error: 'Sesión no válida. Inicia sesión nuevamente.' };
+      }
+
+      const res = await supabaseRpc<{ ok: boolean; user?: StaffUser; error?: string }>(
+        cfg,
+        'update_own_profile',
+        {
+          p_token: token,
+          p_full_name: payload.fullName.trim(),
+          p_phone: payload.phone.trim(),
+          p_email: payload.email.trim(),
+          p_specialty: (payload.specialty || '').trim(),
+          p_current_password: payload.currentPassword || null,
+          p_new_password: payload.newPassword || null,
+        }
+      );
+
+      if (res.error) return { ok: false, error: res.error };
+      if (!res.data?.ok || !res.data.user) {
+        return { ok: false, error: res.data?.error || 'No se pudo actualizar tu perfil.' };
+      }
+
+      const updated = res.data.user;
+      lastLocalMutationRef.current = Date.now();
+      setAuthUser(updated);
+      setStaff((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+      return { ok: true };
+    },
+    [getActiveConfig]
+  );
 
   // Role PIN access control helpers
   const hasRolePin = useCallback(
@@ -877,12 +1162,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // Persistencia local en localStorage
-  useEffect(() => {
-    if (role) safeSetLocalStorage(STORAGE_KEYS.ROLE, role);
-    else localStorage.removeItem(STORAGE_KEYS.ROLE);
-  }, [role]);
-
+  // Persistencia local de caché operativa (nunca persistir rol ni sesión)
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
   }, [customers]);
@@ -952,7 +1232,17 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [brandControlData]);
 
   const setRole = (newRole: UserRole | null) => {
-    setRoleState(newRole);
+    if (newRole === null) {
+      void logout();
+      return;
+    }
+    if (!authUser) return;
+    // Separación estricta: solo el Administrador puede navegar en todos los roles
+    if (authUser.role === 'admin') {
+      setRoleState(newRole);
+    } else {
+      setRoleState(authUser.role);
+    }
   };
 
   // ============================================================================
@@ -2412,7 +2702,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsSampleDataCleared(true);
     sampleClearedRef.current = true;
 
-    const defaultAdmin = buildDefaultAdminStaff(settingsRef.current);
+    const preservedStaff = staff.filter(
+      (u) => u.role === 'admin' && !SAMPLE_IDS.staff.has(u.id)
+    );
+    const nextStaff =
+      preservedStaff.length > 0
+        ? preservedStaff
+        : authUser
+        ? [authUser]
+        : [buildDefaultAdminStaff(settingsRef.current)];
+
     setCustomers([]);
     setMotorcycles([]);
     setOrders([]);
@@ -2428,7 +2727,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBrandWarranties([]);
     setComplaints([]);
     setBrandControlData({ ...EMPTY_BRAND_CONTROL });
-    setStaff([defaultAdmin]);
+    setStaff(nextStaff);
 
     const cfg = getActiveConfig();
     if (!cfg) {
@@ -2440,10 +2739,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       const results = await Promise.all(
-        SUPABASE_DATA_TABLES.map((table) => supabaseDeleteWhere(cfg, table, 'id=neq.__none__'))
+        SUPABASE_DATA_TABLES.map((table) => {
+          if (table === 'staff') {
+            // Nunca borrar las cuentas reales de administrador al vaciar tablas operativas
+            return supabaseDeleteWhere(cfg, 'staff', 'role=neq.admin');
+          }
+          return supabaseDeleteWhere(cfg, table, 'id=neq.__none__');
+        })
       );
       await supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, true), 'id');
-      await supabaseUpsert(cfg, 'staff', staffToRow(defaultAdmin, false), 'id');
 
       const failed = results.filter((r) => !r.ok);
       if (failed.length > 0) {
@@ -2456,7 +2760,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return {
         success: true,
         message:
-          'Todas las tablas en Supabase y en el navegador fueron vaciadas permanentemente. Los datos de muestra no volverán a cargarse.',
+          'Todas las tablas operativas en Supabase y en el navegador fueron vaciadas permanentemente (se conservaron las cuentas de Administrador).',
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2551,6 +2855,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         role,
         setRole,
+        authUser,
+        isAdminUser: authUser?.role === 'admin',
+        loginWithCredentials,
+        logout,
+        saveUserAccount,
+        deleteUserAccount,
+        updateOwnProfile,
         customers,
         motorcycles,
         orders,

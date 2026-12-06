@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { CRMProvider, useCRM } from './context/CRMContext';
 import { UserRole } from './types/crm';
-import { RoleSelector } from './components/RoleSelector';
-import { RolePinModal } from './components/RolePinModal';
+import { LoginView } from './components/LoginView';
+import { ProfileView } from './components/ProfileView';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/BottomBar';
@@ -13,7 +13,8 @@ import { WarehouseView } from './views/warehouse/WarehouseView';
 import { ClientPortalView } from './views/client/ClientPortalView';
 import { BrandControlView } from './views/brand_control/BrandControlView';
 import { useOnlineStatus } from './hooks/usePWAInstall';
-import { WifiOff, CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { WifiOff, CheckCircle2, AlertCircle, Info, X, ShieldCheck, ArrowLeft } from 'lucide-react';
+import { ROLE_LABELS } from './lib/security';
 
 const ROLE_DEFAULT_MODULE: Record<UserRole, string> = {
   admin: 'dashboard',
@@ -55,7 +56,7 @@ const GlobalToast: React.FC = () => {
 };
 
 const MainApp: React.FC = () => {
-  const { role, setRole, isRoleLocked } = useCRM();
+  const { authUser, isAdminUser, role, setRole, logout } = useCRM();
   const [activeModule, setActiveModule] = useState<string>('dashboard');
   const isOnline = useOnlineStatus();
 
@@ -66,39 +67,22 @@ const MainApp: React.FC = () => {
     }
   }, [role]);
 
-  // If no role is selected, show the clean initial role selector
-  if (!role) {
+  // Sistema 100% privado: si no hay sesión autenticada, mostrar únicamente el formulario de inicio de sesión
+  if (!authUser || !role) {
     return (
       <>
-        <RoleSelector
-          onSelectRole={(selected) => {
-            setRole(selected);
-            setActiveModule(ROLE_DEFAULT_MODULE[selected]);
-          }}
-        />
+        <LoginView />
         <GlobalToast />
       </>
     );
   }
 
-  // If the persisted role is PIN-locked (e.g., after a browser reload), enforce PIN gate before rendering any data
-  if (isRoleLocked(role)) {
-    return (
-      <div className="min-h-screen bg-[#010101] flex items-center justify-center p-4">
-        <RolePinModal
-          targetRole={role}
-          onUnlocked={() => {
-            // Re-render automatically once unlocked in memory
-          }}
-          onCancel={() => setRole(null)}
-        />
-        <GlobalToast />
-      </div>
-    );
-  }
-
-  // Render view corresponding to active role
+  // Render view corresponding to active role (or unified ProfileView across all roles)
   const renderRoleView = () => {
+    if (activeModule === 'profile') {
+      return <ProfileView />;
+    }
+
     switch (role) {
       case 'admin':
         return (
@@ -143,12 +127,7 @@ const MainApp: React.FC = () => {
           />
         );
       default:
-        return (
-          <ReceptionView
-            activeModule={activeModule}
-            onSelectModule={(mod) => setActiveModule(mod)}
-          />
-        );
+        return <ProfileView />;
     }
   };
 
@@ -162,8 +141,31 @@ const MainApp: React.FC = () => {
         </div>
       )}
 
+      {/* Admin Multi-Role Preview Indicator Banner */}
+      {isAdminUser && role !== 'admin' && (
+        <div className="bg-[#181818] text-white text-xs py-1.5 px-4 border-b border-[#DD040F]/40 flex flex-wrap items-center justify-center sm:justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#DD040F]" />
+            <span>
+              Navegando como <strong className="text-white">{ROLE_LABELS[role]}</strong> (sesión de Administrador activa)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRole('admin')}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-[11px] font-bold transition cursor-pointer"
+          >
+            <ArrowLeft className="w-3 h-3" />
+            <span>Volver a Administrador</span>
+          </button>
+        </div>
+      )}
+
       {/* Unified Institutional Header */}
-      <Header currentRole={role} />
+      <Header
+        currentRole={role}
+        onOpenProfile={() => setActiveModule('profile')}
+      />
 
       {/* Main Workspace with Desktop Sidebar */}
       <div className="flex-1 flex overflow-hidden">
@@ -172,7 +174,11 @@ const MainApp: React.FC = () => {
           currentRole={role}
           activeModule={activeModule}
           onSelectModule={(mod) => setActiveModule(mod)}
-          onLogout={() => setRole(null)}
+          onLogout={() => void logout()}
+          isAdminUser={isAdminUser}
+          onReturnToAdmin={() => setRole('admin')}
+          userName={authUser.fullName}
+          username={authUser.username}
         />
 
         {/* Dynamic Center Work Area with responsive margins */}

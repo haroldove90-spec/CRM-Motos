@@ -36,6 +36,8 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
   onSelectModule,
 }) => {
   const {
+    authUser,
+    isAdminUser,
     orders,
     staff,
     inventory,
@@ -46,7 +48,16 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
     showToast,
   } = useCRM();
   const mechanics = staff.filter((s) => s.role === 'mechanic');
-  const [selectedMechanicId, setSelectedMechanicId] = useState<string>(mechanics[0]?.id || '');
+  const isLockedMechanic = !isAdminUser && authUser?.role === 'mechanic';
+  const [selectedMechanicId, setSelectedMechanicId] = useState<string>(
+    isLockedMechanic && authUser ? authUser.id : mechanics[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (isLockedMechanic && authUser) {
+      setSelectedMechanicId(authUser.id);
+    }
+  }, [isLockedMechanic, authUser]);
   const [selectedOrder, setSelectedOrder] = useState<ServiceOrder | null>(null);
   const [pdfOrder, setPdfOrder] = useState<ServiceOrder | null>(null);
   const [editOrder, setEditOrder] = useState<ServiceOrder | null>(null);
@@ -173,18 +184,27 @@ export const MechanicView: React.FC<MechanicViewProps> = ({
               Técnico en Turno
             </span>
             <div className="flex items-center gap-2">
-              <select
-                value={selectedMechanicId}
-                onChange={(e) => setSelectedMechanicId(e.target.value)}
-                className="font-extrabold text-sm sm:text-base text-[#010101] bg-transparent border-none p-0 focus:outline-hidden cursor-pointer"
-              >
-                <option value="">-- Ver Todas las Motos del Taller --</option>
-                {mechanics.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.fullName} ({m.specialty || 'Técnico Especialista'})
-                  </option>
-                ))}
-              </select>
+              {isLockedMechanic && authUser ? (
+                <span className="font-extrabold text-sm sm:text-base text-[#010101]">
+                  {authUser.fullName}{' '}
+                  <span className="text-xs font-semibold text-neutral-500">
+                    ({authUser.specialty || 'Técnico Especialista'})
+                  </span>
+                </span>
+              ) : (
+                <select
+                  value={selectedMechanicId}
+                  onChange={(e) => setSelectedMechanicId(e.target.value)}
+                  className="font-extrabold text-sm sm:text-base text-[#010101] bg-transparent border-none p-0 focus:outline-hidden cursor-pointer"
+                >
+                  <option value="">-- Ver Todas las Motos del Taller --</option>
+                  {mechanics.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fullName} ({m.specialty || 'Técnico Especialista'})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
         </div>

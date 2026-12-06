@@ -3,9 +3,13 @@
 -- Proyecto: motoflow@appdesignsoftware.com's Project
 -- Project ID: pjhprgzbehjfxlkrujxm
 -- URL: https://pjhprgzbehjfxlkrujxm.supabase.co
--- Incluye: 17 tablas, índices, triggers, políticas RLS y datos de muestra
---          marcados con is_sample = TRUE para borrado permanente limpio.
+-- Incluye: 19 tablas (17 operativas + credenciales cifradas + sesiones),
+--          funciones RPC seguras (pgcrypto bcrypt), índices, triggers, RLS,
+--          cuentas permanentes de Administrador (haroldo90 y admin_1) y
+--          datos de muestra marcados con is_sample = TRUE.
 -- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- ============================================================================
 -- 1. CONFIGURACIÓN DEL TALLER Y BANDERA PERSISTENTE DE DATOS DE MUESTRA
@@ -44,15 +48,17 @@ ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS fixed_assets_value NUMERI
 ALTER TABLE workshop_settings ADD COLUMN IF NOT EXISTS role_pin_hashes JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 -- ============================================================================
--- 2. PERSONAL Y COMISIONES
+-- 2. PERSONAL, USUARIOS Y COMISIONES
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS staff (
     id TEXT PRIMARY KEY,
     full_name TEXT NOT NULL,
+    username TEXT,
     role TEXT NOT NULL,
     phone TEXT DEFAULT '',
     email TEXT DEFAULT '',
     active BOOLEAN DEFAULT TRUE,
+    last_login_at TIMESTAMPTZ,
     commission_percentage NUMERIC(5, 2) DEFAULT 0,
     specialty TEXT DEFAULT '',
     jobs_completed INT DEFAULT 0,
@@ -64,6 +70,41 @@ CREATE TABLE IF NOT EXISTS staff (
     is_sample BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Migración idempotente para bases existentes
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS username TEXT;
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_username_lower
+    ON staff (LOWER(username))
+    WHERE username IS NOT NULL AND username <> '';
+
+-- ============================================================================
+-- 2B. CREDENCIALES CIFRADAS Y SESIONES PRIVADAS (SIN ACCESO DIRECTO ANON)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS staff_auth_credentials (
+    staff_id TEXT PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS staff_sessions (
+    token TEXT PRIMARY KEY,
+    staff_id TEXT NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_sessions_staff ON staff_sessions(staff_id);
+CREATE INDEX IF NOT EXISTS idx_staff_sessions_expires ON staff_sessions(expires_at);
+
+-- Bloquear acceso directo a hashes de contraseñas y tokens de sesión desde API pública
+ALTER TABLE staff_auth_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE staff_sessions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "allow_app_access_staff_auth_credentials" ON staff_auth_credentials;
+DROP POLICY IF EXISTS "allow_app_access_staff_sessions" ON staff_sessions;
 
 -- ============================================================================
 -- 3. CLIENTES CRM
@@ -501,6 +542,406 @@ BEGIN
         END;
     END LOOP;
 END $$;
+
+-- ============================================================================
+-- FUNCIONES RPC SEGURAS DE AUTENTICACIÓN, PERFIL Y GESTIÓN DE USUARIOS
+-- (Ejecutan hashing bcrypt en servidor PostgreSQL; nunca exponen password_hash)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.authenticate_user(
+    p_username TEXT,
+    p_password TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_clean_user TEXT := LOWER(TRIM(COALESCE(p_username, '')));
+    v_cred staff_auth_credentials%ROWTYPE;
+    v_staff staff%ROWTYPE;
+    v_token TEXT;
+BEGIN
+    IF v_clean_user = '' OR COALESCE(p_password, '') = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Ingresa tu usuario y contraseña.');
+    END IF;
+
+    SELECT * INTO v_cred
+    FROM staff_auth_credentials
+    WHERE LOWER(username) = v_clean_user
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Usuario o contraseña incorrectos.');
+    END IF;
+
+    SELECT * INTO v_staff
+    FROM staff
+    WHERE id = v_cred.staff_id
+    LIMIT 1;
+
+    IF NOT FOUND OR COALESCE(v_staff.active, FALSE) = FALSE THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Esta cuenta se encuentra desactivada. Contacta al administrador.');
+    END IF;
+
+    IF crypt(p_password, v_cred.password_hash) <> v_cred.password_hash THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Usuario o contraseña incorrectos.');
+    END IF;
+
+    DELETE FROM staff_sessions WHERE expires_at < NOW();
+
+    v_token := encode(gen_random_bytes(32), 'hex');
+    INSERT INTO staff_sessions (token, staff_id, role, expires_at)
+    VALUES (v_token, v_staff.id, v_staff.role, NOW() + INTERVAL '24 hours');
+
+    UPDATE staff SET last_login_at = NOW() WHERE id = v_staff.id;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'token', v_token,
+        'user', jsonb_build_object(
+            'id', v_staff.id,
+            'fullName', v_staff.full_name,
+            'username', v_staff.username,
+            'role', v_staff.role,
+            'phone', COALESCE(v_staff.phone, ''),
+            'email', COALESCE(v_staff.email, ''),
+            'active', v_staff.active,
+            'hasCredentials', true,
+            'commissionPercentage', COALESCE(v_staff.commission_percentage, 0),
+            'specialty', COALESCE(v_staff.specialty, ''),
+            'jobsCompleted', COALESCE(v_staff.jobs_completed, 0),
+            'baseSalary', COALESCE(v_staff.base_salary, 0),
+            'nssIMSS', COALESCE(v_staff.nss_imss, ''),
+            'payrollFrequency', COALESCE(v_staff.payroll_frequency, 'quincenal'),
+            'bankAccount', COALESCE(v_staff.bank_account, ''),
+            'curp', COALESCE(v_staff.curp, ''),
+            'lastLoginAt', NOW()
+        )
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.validate_session(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_session staff_sessions%ROWTYPE;
+    v_staff staff%ROWTYPE;
+BEGIN
+    IF COALESCE(TRIM(p_token), '') = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Sesión no válida.');
+    END IF;
+
+    SELECT * INTO v_session
+    FROM staff_sessions
+    WHERE token = p_token AND expires_at > NOW()
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'La sesión expiró. Inicia sesión nuevamente.');
+    END IF;
+
+    SELECT * INTO v_staff FROM staff WHERE id = v_session.staff_id AND active = TRUE LIMIT 1;
+    IF NOT FOUND THEN
+        DELETE FROM staff_sessions WHERE token = p_token;
+        RETURN jsonb_build_object('ok', false, 'error', 'Cuenta inactiva.');
+    END IF;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'user', jsonb_build_object(
+            'id', v_staff.id,
+            'fullName', v_staff.full_name,
+            'username', v_staff.username,
+            'role', v_staff.role,
+            'phone', COALESCE(v_staff.phone, ''),
+            'email', COALESCE(v_staff.email, ''),
+            'active', v_staff.active,
+            'hasCredentials', true,
+            'commissionPercentage', COALESCE(v_staff.commission_percentage, 0),
+            'specialty', COALESCE(v_staff.specialty, ''),
+            'jobsCompleted', COALESCE(v_staff.jobs_completed, 0),
+            'baseSalary', COALESCE(v_staff.base_salary, 0),
+            'nssIMSS', COALESCE(v_staff.nss_imss, ''),
+            'payrollFrequency', COALESCE(v_staff.payroll_frequency, 'quincenal'),
+            'bankAccount', COALESCE(v_staff.bank_account, ''),
+            'curp', COALESCE(v_staff.curp, ''),
+            'lastLoginAt', v_staff.last_login_at
+        )
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.logout_session(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+BEGIN
+    DELETE FROM staff_sessions WHERE token = p_token;
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_upsert_user_account(
+    p_token TEXT,
+    p_staff_id TEXT,
+    p_full_name TEXT,
+    p_username TEXT,
+    p_password TEXT DEFAULT NULL,
+    p_role TEXT DEFAULT 'mechanic',
+    p_phone TEXT DEFAULT '',
+    p_email TEXT DEFAULT '',
+    p_specialty TEXT DEFAULT '',
+    p_commission NUMERIC DEFAULT 0,
+    p_base_salary NUMERIC DEFAULT 0,
+    p_payroll_frequency TEXT DEFAULT 'quincenal',
+    p_nss_imss TEXT DEFAULT '',
+    p_curp TEXT DEFAULT '',
+    p_bank_account TEXT DEFAULT '',
+    p_active BOOLEAN DEFAULT TRUE
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller staff%ROWTYPE;
+    v_clean_user TEXT := LOWER(TRIM(COALESCE(p_username, '')));
+    v_target_id TEXT := COALESCE(NULLIF(TRIM(p_staff_id), ''), 'staff-' || (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT::TEXT);
+    v_existing_owner TEXT;
+    v_has_existing_cred BOOLEAN;
+BEGIN
+    SELECT s.* INTO v_caller
+    FROM staff_sessions sess
+    JOIN staff s ON s.id = sess.staff_id
+    WHERE sess.token = p_token AND sess.expires_at > NOW() AND s.active = TRUE
+    LIMIT 1;
+
+    IF NOT FOUND OR v_caller.role <> 'admin' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Solo un administrador autenticado puede crear o modificar credenciales.');
+    END IF;
+
+    IF p_role NOT IN ('admin', 'reception', 'brand_control', 'mechanic', 'warehouse', 'client') THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Rol asignado no válido.');
+    END IF;
+
+    IF TRIM(COALESCE(p_full_name, '')) = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'El nombre completo es obligatorio.');
+    END IF;
+
+    IF v_clean_user <> '' THEN
+        IF v_clean_user !~ '^[a-z0-9._-]{3,32}$' THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'El usuario debe tener entre 3 y 32 caracteres (letras, números, punto, guion o guion bajo).');
+        END IF;
+
+        SELECT id INTO v_existing_owner
+        FROM staff
+        WHERE LOWER(username) = v_clean_user AND id <> v_target_id
+        LIMIT 1;
+
+        IF FOUND THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'Ese nombre de usuario ya está registrado en otra cuenta.');
+        END IF;
+    END IF;
+
+    INSERT INTO staff (
+        id, full_name, username, role, phone, email, active,
+        commission_percentage, specialty, base_salary, payroll_frequency,
+        nss_imss, curp, bank_account, is_sample
+    ) VALUES (
+        v_target_id, TRIM(p_full_name), NULLIF(v_clean_user, ''), p_role,
+        COALESCE(p_phone, ''), COALESCE(p_email, ''), COALESCE(p_active, TRUE),
+        COALESCE(p_commission, 0), COALESCE(p_specialty, ''), COALESCE(p_base_salary, 0),
+        COALESCE(NULLIF(p_payroll_frequency, ''), 'quincenal'),
+        COALESCE(p_nss_imss, ''), COALESCE(p_curp, ''), COALESCE(p_bank_account, ''), FALSE
+    )
+    ON CONFLICT (id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        username = COALESCE(EXCLUDED.username, staff.username),
+        role = EXCLUDED.role,
+        phone = EXCLUDED.phone,
+        email = EXCLUDED.email,
+        active = EXCLUDED.active,
+        commission_percentage = EXCLUDED.commission_percentage,
+        specialty = EXCLUDED.specialty,
+        base_salary = EXCLUDED.base_salary,
+        payroll_frequency = EXCLUDED.payroll_frequency,
+        nss_imss = EXCLUDED.nss_imss,
+        curp = EXCLUDED.curp,
+        bank_account = EXCLUDED.bank_account,
+        is_sample = FALSE;
+
+    SELECT EXISTS(SELECT 1 FROM staff_auth_credentials WHERE staff_id = v_target_id) INTO v_has_existing_cred;
+
+    IF COALESCE(p_password, '') <> '' THEN
+        IF LENGTH(p_password) < 8 THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'La contraseña segura debe tener al menos 8 caracteres.');
+        END IF;
+        IF v_clean_user = '' THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'Debes indicar un nombre de usuario para asignar contraseña.');
+        END IF;
+
+        INSERT INTO staff_auth_credentials (staff_id, username, password_hash, must_change_password, updated_at)
+        VALUES (v_target_id, v_clean_user, crypt(p_password, gen_salt('bf', 10)), FALSE, NOW())
+        ON CONFLICT (staff_id) DO UPDATE SET
+            username = EXCLUDED.username,
+            password_hash = EXCLUDED.password_hash,
+            updated_at = NOW();
+    ELSIF v_has_existing_cred AND v_clean_user <> '' THEN
+        UPDATE staff_auth_credentials
+        SET username = v_clean_user, updated_at = NOW()
+        WHERE staff_id = v_target_id;
+    END IF;
+
+    IF COALESCE(p_active, TRUE) = FALSE THEN
+        DELETE FROM staff_sessions WHERE staff_id = v_target_id;
+    END IF;
+
+    RETURN jsonb_build_object('ok', true, 'staffId', v_target_id, 'username', NULLIF(v_clean_user, ''));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_delete_user_account(
+    p_token TEXT,
+    p_staff_id TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_caller staff%ROWTYPE;
+BEGIN
+    SELECT s.* INTO v_caller
+    FROM staff_sessions sess
+    JOIN staff s ON s.id = sess.staff_id
+    WHERE sess.token = p_token AND sess.expires_at > NOW() AND s.active = TRUE
+    LIMIT 1;
+
+    IF NOT FOUND OR v_caller.role <> 'admin' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Solo un administrador puede eliminar usuarios.');
+    END IF;
+
+    IF v_caller.id = p_staff_id THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'No puedes eliminar tu propia cuenta activa.');
+    END IF;
+
+    DELETE FROM staff WHERE id = p_staff_id;
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_own_profile(
+    p_token TEXT,
+    p_full_name TEXT,
+    p_phone TEXT,
+    p_email TEXT,
+    p_specialty TEXT,
+    p_current_password TEXT DEFAULT NULL,
+    p_new_password TEXT DEFAULT NULL
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+    v_staff staff%ROWTYPE;
+    v_cred staff_auth_credentials%ROWTYPE;
+BEGIN
+    SELECT s.* INTO v_staff
+    FROM staff_sessions sess
+    JOIN staff s ON s.id = sess.staff_id
+    WHERE sess.token = p_token AND sess.expires_at > NOW() AND s.active = TRUE
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Sesión expirada. Inicia sesión nuevamente.');
+    END IF;
+
+    IF TRIM(COALESCE(p_full_name, '')) = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'El nombre completo es obligatorio.');
+    END IF;
+
+    IF COALESCE(p_new_password, '') <> '' THEN
+        IF LENGTH(p_new_password) < 8 THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'La nueva contraseña debe tener al menos 8 caracteres.');
+        END IF;
+
+        SELECT * INTO v_cred FROM staff_auth_credentials WHERE staff_id = v_staff.id LIMIT 1;
+        IF NOT FOUND OR crypt(COALESCE(p_current_password, ''), v_cred.password_hash) <> v_cred.password_hash THEN
+            RETURN jsonb_build_object('ok', false, 'error', 'La contraseña actual es incorrecta.');
+        END IF;
+
+        UPDATE staff_auth_credentials
+        SET password_hash = crypt(p_new_password, gen_salt('bf', 10)),
+            must_change_password = FALSE,
+            updated_at = NOW()
+        WHERE staff_id = v_staff.id;
+    END IF;
+
+    UPDATE staff
+    SET full_name = TRIM(p_full_name),
+        phone = COALESCE(TRIM(p_phone), ''),
+        email = COALESCE(TRIM(p_email), ''),
+        specialty = COALESCE(TRIM(p_specialty), '')
+    WHERE id = v_staff.id
+    RETURNING * INTO v_staff;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'user', jsonb_build_object(
+            'id', v_staff.id,
+            'fullName', v_staff.full_name,
+            'username', v_staff.username,
+            'role', v_staff.role,
+            'phone', COALESCE(v_staff.phone, ''),
+            'email', COALESCE(v_staff.email, ''),
+            'active', v_staff.active,
+            'hasCredentials', true,
+            'commissionPercentage', COALESCE(v_staff.commission_percentage, 0),
+            'specialty', COALESCE(v_staff.specialty, ''),
+            'jobsCompleted', COALESCE(v_staff.jobs_completed, 0),
+            'baseSalary', COALESCE(v_staff.base_salary, 0),
+            'nssIMSS', COALESCE(v_staff.nss_imss, ''),
+            'payrollFrequency', COALESCE(v_staff.payroll_frequency, 'quincenal'),
+            'bankAccount', COALESCE(v_staff.bank_account, ''),
+            'curp', COALESCE(v_staff.curp, ''),
+            'lastLoginAt', v_staff.last_login_at
+        )
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.authenticate_user(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.validate_session(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.logout_session(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_upsert_user_account(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_delete_user_account(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_own_profile(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+-- ============================================================================
+-- CUENTAS PERMANENTES DE ADMINISTRADOR (is_sample = FALSE — NUNCA SE BORRAN)
+-- Contraseñas almacenadas exclusivamente en hash bcrypt ($2a$10$)
+-- ============================================================================
+INSERT INTO staff (id, full_name, username, role, phone, email, active, commission_percentage, specialty, jobs_completed, base_salary, payroll_frequency, is_sample) VALUES
+('admin-haroldo90', 'Haroldo (Administrador)', 'haroldo90', 'admin', '+52 442 224 9069', 'qromotos@gmail.com', TRUE, 0, 'Dirección General & Administración Total', 0, 0, 'quincenal', FALSE),
+('admin-1', 'Administrador 1', 'admin_1', 'admin', '+52 442 224 9069', 'qromotos@gmail.com', TRUE, 0, 'Administración de Taller', 0, 0, 'quincenal', FALSE)
+ON CONFLICT (id) DO UPDATE SET
+    username = EXCLUDED.username,
+    role = 'admin',
+    active = TRUE,
+    is_sample = FALSE;
+
+INSERT INTO staff_auth_credentials (staff_id, username, password_hash, must_change_password) VALUES
+('admin-haroldo90', 'haroldo90', '$2a$10$3KP7u5CJn4HF1zpivL.ZBu1w6.xzwA4L1N1PHMoXyr4hcrW.gsQwi', FALSE),
+('admin-1', 'admin_1', '$2a$10$uVzNuuwtU6irOd.ezAmhNeQ2p4zQen5RPUsntbSjJfRngPOz4RFL2', FALSE)
+ON CONFLICT (staff_id) DO NOTHING;
 
 -- ============================================================================
 -- DATOS DE MUESTRA INICIALES (Todos marcados con is_sample = TRUE)
