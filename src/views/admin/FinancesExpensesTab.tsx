@@ -211,106 +211,109 @@ export const FinancesExpensesTab: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Top Banner & Quick Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[#DD040F]/10 text-[#DD040F]">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-neutral-200 shadow-2xs">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-[10px] font-black uppercase tracking-wider text-[#DD040F]">
               Módulo Contable & Fiscal
             </span>
-            <span className="text-xs text-neutral-400 font-mono">RFC: {settings.taxId}</span>
+            <span className="text-neutral-300">·</span>
+            <span className="text-xs text-neutral-500 font-mono truncate">RFC: {settings.taxId}</span>
           </div>
-          <h2 className="text-xl font-black text-[#010101] tracking-tight mt-1">
+          <h2 className="text-lg sm:text-xl font-black text-[#010101] tracking-tight mt-1 leading-snug">
             Finanzas, Gastos Operativos & Estatus SAT
           </h2>
-          <p className="text-xs text-neutral-500">
+          <p className="text-xs text-neutral-500 mt-0.5 leading-relaxed">
             Control integral de ventas (taller vs refacciones), gastos por concepto y reportería para la contadora.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={exportSATReportPDF}
-            className="flex items-center gap-2 px-3.5 py-2.5 bg-neutral-900 text-white rounded-xl text-xs font-bold hover:bg-black transition shadow-2xs"
+            className="flex items-center justify-center gap-2 px-3.5 py-2.5 bg-neutral-900 text-white rounded-xl text-xs font-bold hover:bg-black transition shadow-2xs whitespace-nowrap cursor-pointer"
           >
-            <Download className="w-4 h-4 text-[#DD040F]" />
-            <span>Exportar PDF Contadora & SAT</span>
+            <Download className="w-4 h-4 text-[#DD040F] shrink-0" />
+            <span>Exportar PDF SAT</span>
           </button>
           <button
+            type="button"
             onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-2 px-4 py-2.5 bg-[#DD040F] text-white rounded-xl text-xs font-bold hover:bg-red-700 transition shadow-sm shadow-[#DD040F]/30"
+            className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#DD040F] text-white rounded-xl text-xs font-bold hover:bg-red-700 transition shadow-sm shadow-[#DD040F]/30 whitespace-nowrap cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             <span>Registrar Gasto</span>
           </button>
         </div>
       </div>
 
       {/* KPI Cards: Resumen de ingresos cobrados reales, facturación, gastos y utilidad */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         {/* Ingresos Cobrados Reales */}
-        <div className="bg-neutral-900 text-white p-4 rounded-2xl shadow-2xs">
-          <div className="flex items-center justify-between text-neutral-400 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Ingresos Cobrados</span>
-            <DollarSign className="w-4 h-4 text-emerald-400" />
+        <div className="bg-neutral-900 text-white p-4 rounded-2xl shadow-2xs min-w-0">
+          <div className="flex items-center justify-between gap-2 text-neutral-400 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">Ingresos Cobrados</span>
+            <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
-          <p className="text-2xl font-black text-emerald-400 font-mono">
+          <p className="text-xl sm:text-2xl font-black text-emerald-400 font-mono tabular-nums truncate">
             ${totalCollected.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-300 font-medium block">
-            Taller (${ordersCollected.toLocaleString()}) + POS (${counterPartsSales.toLocaleString()}) + Marcas (${totalBrandIncome.toLocaleString()})
+          <span className="text-[11px] text-neutral-300 font-medium block mt-1 leading-snug">
+            Taller (${ordersCollected.toLocaleString()}) · POS (${counterPartsSales.toLocaleString()}) · Marcas (${totalBrandIncome.toLocaleString()})
           </span>
         </div>
 
         {/* Ventas Taller (Mano de obra) */}
-        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
-          <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Mano de Obra</span>
-            <DollarSign className="w-4 h-4 text-[#DD040F]" />
+        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs min-w-0">
+          <div className="flex items-center justify-between gap-2 text-neutral-500 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">Mano de Obra</span>
+            <DollarSign className="w-4 h-4 text-[#DD040F] shrink-0" />
           </div>
-          <p className="text-2xl font-black text-[#010101] font-mono">
+          <p className="text-xl sm:text-2xl font-black text-[#010101] font-mono tabular-nums truncate">
             ${workshopLaborSales.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">Servicios autorizados en taller</span>
+          <span className="text-[11px] text-neutral-500 font-medium block mt-1">Servicios autorizados en taller</span>
         </div>
 
         {/* Ventas Refacciones (Taller + Mostrador) */}
-        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
-          <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Venta Refacciones</span>
-            <TrendingUp className="w-4 h-4 text-emerald-600" />
+        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs min-w-0">
+          <div className="flex items-center justify-between gap-2 text-neutral-500 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">Venta Refacciones</span>
+            <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <p className="text-2xl font-black text-[#010101] font-mono">
+          <p className="text-xl sm:text-2xl font-black text-[#010101] font-mono tabular-nums truncate">
             ${totalPartsSales.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">
-            Taller (${workshopPartsSales.toLocaleString()}) + Mostrador (${counterPartsSales.toLocaleString()})
+          <span className="text-[11px] text-neutral-500 font-medium block mt-1 leading-snug">
+            Taller (${workshopPartsSales.toLocaleString()}) · Mostrador (${counterPartsSales.toLocaleString()})
           </span>
         </div>
 
         {/* Total Gastos */}
-        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
-          <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Gastos Totales</span>
-            <TrendingDown className="w-4 h-4 text-rose-600" />
+        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs min-w-0">
+          <div className="flex items-center justify-between gap-2 text-neutral-500 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">Gastos Totales</span>
+            <TrendingDown className="w-4 h-4 text-rose-600 shrink-0" />
           </div>
-          <p className="text-2xl font-black text-rose-600 font-mono">
+          <p className="text-xl sm:text-2xl font-black text-rose-600 font-mono tabular-nums truncate">
             ${totalExpenses.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">
-            Deducibles: ${deductibleExpenses.toLocaleString()} • No ded: ${nonDeductibleExpenses.toLocaleString()}
+          <span className="text-[11px] text-neutral-500 font-medium block mt-1 leading-snug">
+            Deducibles: ${deductibleExpenses.toLocaleString()} · No ded: ${nonDeductibleExpenses.toLocaleString()}
           </span>
         </div>
 
         {/* Utilidad Neta Real */}
-        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs">
-          <div className="flex items-center justify-between text-neutral-500 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Utilidad Neta Real</span>
-            <Building className="w-4 h-4 text-[#010101]" />
+        <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs min-w-0 sm:col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between gap-2 text-neutral-500 mb-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">Utilidad Neta Real</span>
+            <Building className="w-4 h-4 text-[#010101] shrink-0" />
           </div>
-          <p className={`text-2xl font-black font-mono ${netRealProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+          <p className={`text-xl sm:text-2xl font-black font-mono tabular-nums truncate ${netRealProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
             ${netRealProfit.toLocaleString('es-MX')}
           </p>
-          <span className="text-[10px] text-neutral-500 font-medium">
+          <span className="text-[11px] text-neutral-500 font-medium block mt-1 leading-snug">
             Operativa cotizada: ${netOperatingProfit.toLocaleString('es-MX')}
           </span>
         </div>

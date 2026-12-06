@@ -128,11 +128,12 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-[#010101] text-white border-b border-[#AAA8A9]/30 px-3 sm:px-6 py-2.5 shadow-md">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
+      <header className="sticky top-0 z-40 w-full max-w-full bg-[#010101] text-white border-b border-[#AAA8A9]/30 px-2.5 sm:px-6 py-2 sm:py-2.5 shadow-md">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-1.5 sm:gap-3 min-w-0">
           {/* Left: Brand / System Logo */}
-          <div className="flex items-center gap-3 min-w-0">
-            <CRMLogo size="md" />
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
+            <CRMLogo size="sm" variant="icon" className="sm:hidden shrink-0" />
+            <CRMLogo size="md" className="hidden sm:inline-flex shrink-0" />
             <span className="hidden lg:inline-block h-5 w-px bg-[#AAA8A9]/30" />
             <span className="hidden lg:inline-block text-xs font-semibold text-[#AAA8A9] truncate">
               Sistema Integral de Taller
@@ -140,7 +141,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Right Action Cluster */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {/* Manual Cloud Sync Button (Staff only) */}
             {currentRole !== 'client' && (
               <button
@@ -152,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
                     ? `Sincronizado a las ${formattedSyncTime}. Clic para actualizar ahora.`
                     : 'Sincronizar datos con Supabase'
                 }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#141414] hover:bg-[#202020] transition text-xs font-semibold text-[#AAA8A9] hover:text-white border border-[#AAA8A9]/30 cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-8 sm:px-2.5 rounded-xl bg-[#141414] hover:bg-[#202020] transition text-xs font-semibold text-[#AAA8A9] hover:text-white border border-[#AAA8A9]/30 cursor-pointer disabled:opacity-60 shrink-0"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${
@@ -184,13 +185,13 @@ export const Header: React.FC<HeaderProps> = ({
                       ? `${unreadNotificationsCount} notificación(es) sin leer`
                       : 'Centro de Notificaciones'
                   }
-                  className={`relative inline-flex items-center justify-center w-9 h-8 sm:w-9 sm:h-8 rounded-xl border transition cursor-pointer ${
+                  className={`relative inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-8 rounded-xl border transition cursor-pointer shrink-0 ${
                     unreadNotificationsCount > 0
                       ? 'bg-[#1a0506] border-[#DD040F]/60 text-white hover:bg-[#2a080a]'
                       : 'bg-[#141414] border-[#AAA8A9]/30 text-[#AAA8A9] hover:text-white hover:bg-[#202020]'
                   }`}
                 >
-                  <Bell className={`w-4 h-4 ${hasUrgentUnread ? 'text-[#DD040F] animate-bounce' : ''}`} />
+                  <Bell className={`w-4 h-4 ${hasUrgentUnread ? 'text-[#DD040F]' : ''}`} />
                   {unreadNotificationsCount > 0 && (
                     <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DD040F] text-white text-[10px] font-black flex items-center justify-center shadow-md shadow-[#DD040F]/40">
                       {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
@@ -199,7 +200,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
 
                 {notifMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#0d0d0d] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden z-50">
+                  <div className="fixed inset-x-3 top-14 max-w-md mx-auto sm:mx-0 sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-96 bg-[#0d0d0d] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden z-50">
                     {/* Popover Header */}
                     <div className="px-3.5 py-2.5 border-b border-neutral-800 bg-[#141414] flex items-center justify-between gap-2">
                       <div>
@@ -331,9 +332,9 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={() => setRoleMenuOpen((prev) => !prev)}
                   title="Navegar en cualquier rol del sistema"
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#141414] hover:bg-[#202020] transition text-xs font-semibold text-white border border-[#DD040F]/50 cursor-pointer"
+                  className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 h-8 rounded-xl bg-[#141414] hover:bg-[#202020] transition text-xs font-semibold text-white border border-[#DD040F]/50 cursor-pointer shrink-0"
                 >
-                  <span className="w-5 h-5 rounded-md flex items-center justify-center bg-[#DD040F] text-white">
+                  <span className="w-5 h-5 rounded-md flex items-center justify-center bg-[#DD040F] text-white shrink-0">
                     <RoleIcon className="w-3.5 h-3.5" />
                   </span>
                   <span className="hidden sm:inline">{activeMeta.label}</span>
@@ -341,7 +342,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
 
                 {roleMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-64 bg-[#0d0d0d] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden z-50">
+                  <div className="fixed inset-x-3 top-14 max-w-sm mx-auto sm:mx-0 sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[#0d0d0d] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden z-50">
                     <div className="px-3.5 py-2.5 border-b border-neutral-800 bg-[#141414]">
                       <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#DD040F] block">
                         Navegación Multi-Rol (Admin)
@@ -400,7 +401,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={() => onOpenProfile && onOpenProfile()}
                 title="Abrir Mi Perfil"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#141414] hover:bg-[#202020] text-xs font-semibold text-neutral-200 hover:text-white border border-[#AAA8A9]/25 transition cursor-pointer max-w-[150px]"
+                className="inline-flex items-center justify-center gap-1.5 w-8 h-8 md:w-auto md:px-2.5 rounded-xl bg-[#141414] hover:bg-[#202020] text-xs font-semibold text-neutral-200 hover:text-white border border-[#AAA8A9]/25 transition cursor-pointer max-w-[150px] shrink-0"
               >
                 <UserCircle className="w-4 h-4 text-[#DD040F] shrink-0" />
                 <span className="hidden md:inline truncate">
@@ -409,14 +410,14 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Clear Sample Data / Restore (ADMIN ONLY) */}
+            {/* Clear Sample Data / Restore (ADMIN ONLY — hidden on narrow phones to prevent header crowding; also available in Ajustes) */}
             {isAdminUser && (
               isSampleDataCleared ? (
                 <button
                   type="button"
                   onClick={() => setConfirmModal('restore')}
                   title="Restaurar datos de muestra para pruebas"
-                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#141414] hover:bg-[#202020] rounded-lg border border-[#AAA8A9]/40 transition cursor-pointer"
+                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-8 text-xs font-medium text-white bg-[#141414] hover:bg-[#202020] rounded-xl border border-[#AAA8A9]/40 transition cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#AAA8A9]" />
                   <span>Demo</span>
@@ -426,7 +427,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={() => setConfirmModal('clear')}
                   title="Borrar datos de muestra permanentemente"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#DD040F] hover:text-white bg-[#1a0506] hover:bg-[#DD040F] rounded-lg border border-[#DD040F]/40 transition cursor-pointer"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 text-xs font-medium text-[#DD040F] hover:text-white bg-[#1a0506] hover:bg-[#DD040F] rounded-xl border border-[#DD040F]/40 transition cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span className="hidden xl:inline">Borrar Muestra</span>
@@ -442,7 +443,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() => void logout()}
               title="Cerrar sesión"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#AAA8A9] hover:text-white hover:bg-[#181818] transition border border-transparent hover:border-[#AAA8A9]/30 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 md:w-auto md:px-2.5 rounded-xl text-xs font-medium text-[#AAA8A9] hover:text-white hover:bg-[#181818] transition border border-transparent hover:border-[#AAA8A9]/30 cursor-pointer shrink-0"
             >
               <LogOut className="w-4 h-4 text-[#AAA8A9]" />
               <span className="hidden md:inline">Salir</span>

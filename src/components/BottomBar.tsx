@@ -127,7 +127,11 @@ export const BottomBar: React.FC<BottomBarProps> = ({
                 )}
               </div>
               <span className="text-[10px] mt-0.5 tracking-tight truncate max-w-[66px]">
-                {item.id === 'notifications' ? 'Alertas' : item.label.split(' ')[0]}
+                {item.id === 'notifications'
+                  ? 'Alertas'
+                  : item.id === 'profile'
+                  ? 'Perfil'
+                  : item.label.split(' ')[0].replace(/[,&.:]+$/g, '')}
               </span>
             </button>
           );

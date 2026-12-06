@@ -205,31 +205,31 @@ const MainApp: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] flex flex-col text-[#010101] font-sans selection:bg-[#DD040F] selection:text-white">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F8F9FA] flex flex-col text-[#010101] font-sans selection:bg-[#DD040F] selection:text-white">
       {/* Offline Banner if network drops */}
       {!isOnline && (
         <div className="bg-[#010101] text-white text-xs font-bold py-1.5 px-4 text-center flex items-center justify-center gap-2 sticky top-0 z-50 border-b border-[#DD040F]">
-          <WifiOff className="w-4 h-4 text-[#DD040F] animate-bounce" />
+          <WifiOff className="w-4 h-4 text-[#DD040F] shrink-0" />
           <span>Modo Sin Conexión — Los datos se sincronizarán localmente en tu dispositivo.</span>
         </div>
       )}
 
       {/* Admin Multi-Role Preview Indicator Banner */}
       {isAdminUser && role !== 'admin' && (
-        <div className="bg-[#181818] text-white text-xs py-1.5 px-4 border-b border-[#DD040F]/40 flex flex-wrap items-center justify-center sm:justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#DD040F]" />
-            <span>
-              Navegando como <strong className="text-white">{ROLE_LABELS[role]}</strong> (sesión de Administrador activa)
+        <div className="bg-[#181818] text-white text-xs py-1.5 px-3 sm:px-4 border-b border-[#DD040F]/40 flex flex-wrap items-center justify-center sm:justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#DD040F] shrink-0" />
+            <span className="truncate">
+              Navegando como <strong className="text-white">{ROLE_LABELS[role]}</strong> (sesión de Administrador)
             </span>
           </div>
           <button
             type="button"
             onClick={() => setRole('admin')}
-            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-[11px] font-bold transition cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-[11px] font-bold transition cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-3 h-3" />
-            <span>Volver a Administrador</span>
+            <span>Volver a Admin</span>
           </button>
         </div>
       )}
@@ -243,7 +243,7 @@ const MainApp: React.FC = () => {
       />
 
       {/* Main Workspace with Desktop Sidebar */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex min-w-0 w-full overflow-x-hidden">
         {/* Desktop Sidebar */}
         <Sidebar
           currentRole={role}
@@ -258,7 +258,7 @@ const MainApp: React.FC = () => {
         />
 
         {/* Dynamic Center Work Area with responsive margins */}
-        <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6 lg:p-8 pb-28 lg:pb-12 max-w-7xl mx-auto w-full transition-all">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 md:p-6 lg:p-8 pb-24 lg:pb-12 max-w-7xl mx-auto w-full transition-all">
           {renderRoleView()}
         </main>
       </div>

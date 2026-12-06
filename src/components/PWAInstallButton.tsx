@@ -28,16 +28,17 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'hero' }> = ({ va
   return (
     <>
       <button
+        type="button"
         onClick={handleInstallClick}
         title="Instalar QROMOTOS en este dispositivo"
-        className={`inline-flex items-center gap-2 font-bold transition active:scale-95 cursor-pointer ${
+        className={`inline-flex items-center justify-center gap-1.5 font-bold transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap ${
           variant === 'header'
-            ? 'px-3 py-1.5 rounded-xl text-xs md:text-sm bg-[#DD040F] hover:bg-[#b5030c] text-white shadow-sm shadow-[#DD040F]/30'
+            ? 'w-8 h-8 sm:w-auto sm:h-8 sm:px-3 rounded-xl text-xs bg-[#DD040F] hover:bg-[#b5030c] text-white shadow-sm shadow-[#DD040F]/30'
             : 'px-4 py-2.5 rounded-xl text-sm bg-[#DD040F] hover:bg-[#b5030c] text-white font-bold shadow-md shadow-[#DD040F]/30'
         }`}
       >
-        <Download className="w-4 h-4 animate-bounce" />
-        <span>Instalar App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className={variant === 'header' ? 'hidden sm:inline' : ''}>Instalar App</span>
       </button>
 
       {/* iOS Modal */}
