@@ -14,14 +14,18 @@ import {
 import { TicketModal } from './TicketModal';
 import { WhatsAppModal } from './WhatsAppModal';
 import { HojaDeServicioPDFModal } from './HojaDeServicioPDFModal';
+import { PhotoEvidenceUploader } from './PhotoEvidenceUploader';
 import { getOrderBalance, getOrderPaidAmount } from '../lib/security';
+
+export type OrderDetailTab = 'overview' | 'diagnostic' | 'items' | 'quality' | 'payment';
 
 interface OrderDetailModalProps {
   orderId: string;
+  initialTab?: OrderDetailTab;
   onClose: () => void;
 }
 
-export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onClose }) => {
+export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, initialTab = 'overview', onClose }) => {
   const {
     orders,
     inventory,
@@ -43,7 +47,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
   const order = orders.find((o) => o.id === orderId);
 
   // Local tabs: 'overview', 'diagnostic', 'items', 'quality', 'payment'
-  const [activeTab, setActiveTab] = useState<'overview' | 'diagnostic' | 'items' | 'quality' | 'payment'>('overview');
+  const [activeTab, setActiveTab] = useState<OrderDetailTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [orderId, initialTab]);
 
   // Item form state
   const [newItemType, setNewItemType] = useState<'mano_de_obra' | 'repuesto'>('mano_de_obra');
@@ -55,7 +63,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
 
   // Diagnostic form state
   const [diagNotes, setDiagNotes] = useState(order?.diagnosticNotes || '');
-  const [diagPhotoInput, setDiagPhotoInput] = useState('');
 
   // Payment form state
   const [payAmount, setPayAmount] = useState<number>(0);
@@ -134,12 +141,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
     showToast('Diagnóstico técnico guardado con éxito.', 'success');
   };
 
-  const handleAddDiagnosticPhoto = () => {
-    if (!diagPhotoInput) return;
-    const currentPhotos = order.diagnosticPhotos || [];
-    updateServiceOrder(order.id, { diagnosticPhotos: [...currentPhotos, diagPhotoInput] });
-    setDiagPhotoInput('');
-    showToast('Fotografía agregada al diagnóstico.', 'success');
+  const handleUpdateCheckInPhotos = (photos: string[]) => {
+    updateServiceOrder(order.id, {
+      checkIn: {
+        ...order.checkIn,
+        photos,
+      },
+    });
+    showToast('Evidencia fotográfica de ingreso actualizada.', 'success');
+  };
+
+  const handleUpdateDiagnosticPhotos = (photos: string[]) => {
+    updateServiceOrder(order.id, { diagnosticPhotos: photos });
+    showToast('Evidencia fotográfica de taller guardada.', 'success');
   };
 
   const handleRegisterPayment = (e: React.FormEvent) => {
@@ -405,20 +419,16 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                 </div>
               </div>
 
-              {order.checkIn.photos.length > 0 && (
-                <div>
-                  <h4 className="font-extrabold text-xs uppercase tracking-wider text-neutral-700 mb-2">
-                    Fotografías del Check-in Inicial
-                  </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {order.checkIn.photos.map((p, i) => (
-                      <div key={i} className="rounded-xl overflow-hidden aspect-video border border-neutral-200 shadow-2xs">
-                        <img src={p} alt="Checkin" className="w-full h-full object-cover" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <div className="bg-[#F8F9FA] p-4 rounded-xl border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={order.checkIn.photos || []}
+                  onChange={handleUpdateCheckInPhotos}
+                  title="Fotografías de Ingreso (Check-in)"
+                  subtitle="Registra o complementa las fotos del estado físico de la unidad al recibirse."
+                  maxPhotos={8}
+                  emptyText="No se han tomado fotografías de ingreso todavía."
+                />
+              </div>
             </div>
           )}
 
@@ -432,7 +442,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                   </h4>
                   <button
                     onClick={handleSaveDiagnostic}
-                    className="px-3 py-1.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition"
+                    className="px-3 py-1.5 rounded-lg bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition cursor-pointer"
                   >
                     Guardar Diagnóstico
                   </button>
@@ -446,34 +456,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                 />
               </div>
 
-              <div className="bg-[#F8F9FA] p-4 rounded-xl border border-neutral-200 space-y-3">
-                <h4 className="font-extrabold text-xs uppercase tracking-wider text-neutral-700">
-                  Evidencia Fotográfica de Piezas Dañadas
-                </h4>
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    placeholder="URL de foto o imagen de pieza dañada..."
-                    value={diagPhotoInput}
-                    onChange={(e) => setDiagPhotoInput(e.target.value)}
-                    className="flex-1 p-2 bg-white border border-neutral-200 rounded-lg text-xs text-[#010101]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddDiagnosticPhoto}
-                    className="px-3 py-2 bg-[#010101] text-white text-xs font-bold rounded-lg hover:bg-neutral-800"
-                  >
-                    Agregar Foto
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                  {(order.diagnosticPhotos || []).map((photoUrl, idx) => (
-                    <div key={idx} className="rounded-xl overflow-hidden aspect-video border border-neutral-200 bg-white shadow-2xs">
-                      <img src={photoUrl} alt="Pieza dañada" className="w-full h-full object-cover" />
-                    </div>
-                  ))}
-                </div>
+              <div className="bg-[#F8F9FA] p-4 rounded-xl border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={order.diagnosticPhotos || []}
+                  onChange={handleUpdateDiagnosticPhotos}
+                  title="Evidencia Fotográfica de Diagnóstico y Piezas Dañadas"
+                  subtitle="Toma fotos con la cámara o sube imágenes desde galería para respaldar reparaciones y cotizaciones."
+                  maxPhotos={10}
+                  emptyText="Sin evidencias de diagnóstico. Usa 'Tomar Foto' o 'Subir Galería' para documentar el servicio."
+                />
               </div>
             </div>
           )}
@@ -763,11 +754,24 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({ orderId, onC
                   </div>
                 </div>
 
+                {/* Delivery & Quality Photo Evidence */}
+                <div className="pt-3 border-t border-neutral-200">
+                  <PhotoEvidenceUploader
+                    photos={order.diagnosticPhotos || []}
+                    onChange={handleUpdateDiagnosticPhotos}
+                    title="Evidencia Fotográfica de Entrega / Moto Terminada"
+                    subtitle="Agrega fotos del trabajo finalizado y limpieza antes de pasar a Listo para Entrega."
+                    maxPhotos={10}
+                    compact
+                    emptyText="Toma una foto de la moto terminada como respaldo de calidad."
+                  />
+                </div>
+
                 <div className="pt-3 flex justify-end">
                   <button
                     type="button"
                     onClick={() => updateOrderStatus(order.id, 'listo_entrega')}
-                    className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition shadow-xs"
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold transition shadow-xs cursor-pointer"
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>Aprobar Control de Calidad y Pasar a "Listo para Entrega"</span>

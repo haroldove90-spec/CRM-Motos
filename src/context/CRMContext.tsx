@@ -244,7 +244,10 @@ interface CRMContextType {
   updateQualityChecklist: (orderId: string, checklist: QualityCheckItem[], washed: boolean) => void;
   completeOrderCheckout: (orderId: string, signature: string, notes: string) => void;
   submitSatisfactionRating: (orderId: string, stars: number, comment?: string) => void;
-  addFindingToOrder: (orderId: string, finding: { description: string; estimatedCost: number; reportedBy: string }) => void;
+  addFindingToOrder: (
+    orderId: string,
+    finding: { description: string; estimatedCost: number; reportedBy: string; photos?: string[] }
+  ) => void;
   approveFinding: (orderId: string, findingId: string, approved: boolean) => void;
 
   // Inventory
@@ -3213,9 +3216,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ============================================================================
   const addFindingToOrder = (
     orderId: string,
-    finding: { description: string; estimatedCost: number; reportedBy: string }
+    finding: { description: string; estimatedCost: number; reportedBy: string; photos?: string[] }
   ) => {
     const existingOrder = orders.find((o) => o.id === orderId);
+    const findingPhotos = Array.isArray(finding.photos) ? finding.photos : [];
     const newFinding = {
       id: `fnd-${Date.now()}`,
       description: finding.description,
@@ -3223,13 +3227,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reportedBy: finding.reportedBy,
       reportedAt: new Date().toISOString(),
       approvedByClient: false,
+      photos: findingPhotos,
     };
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
+        const mergedDiagPhotos =
+          findingPhotos.length > 0
+            ? [...(o.diagnosticPhotos || []), ...findingPhotos]
+            : o.diagnosticPhotos;
         const updated: ServiceOrder = {
           ...o,
           additionalFindings: [...(o.additionalFindings || []), newFinding],
+          diagnosticPhotos: mergedDiagPhotos,
           updatedAt: new Date().toISOString(),
         };
         syncUpsertBg('service_orders', orderToRow(updated, false), 'id');

@@ -14,7 +14,9 @@ import {
   Filter,
   DollarSign,
   Package,
+  Camera,
 } from 'lucide-react';
+import { PhotoEvidenceUploader } from '../../components/PhotoEvidenceUploader';
 
 export const BrandWarrantiesTab: React.FC = () => {
   const {
@@ -41,6 +43,12 @@ export const BrandWarrantiesTab: React.FC = () => {
   const [newPartsAmount, setNewPartsAmount] = useState<number>(0);
   const [newPayer, setNewPayer] = useState<'marca' | 'cliente' | 'compartido'>('marca');
   const [newNotes, setNewNotes] = useState('');
+  const [newEvidencePhotos, setNewEvidencePhotos] = useState<string[]>([]);
+  const [evidenceWarrantyId, setEvidenceWarrantyId] = useState<string | null>(null);
+
+  const activeEvidenceWarranty = evidenceWarrantyId
+    ? brandWarranties.find((w) => w.id === evidenceWarrantyId) || null
+    : null;
 
   // Productivity and Revenue by Brand
   const brandStats: Record<string, { count: number; laborRevenue: number; partsRevenue: number; warrantiesClaimed: number; warrantiesCollected: number }> = {};
@@ -89,7 +97,7 @@ export const BrandWarrantiesTab: React.FC = () => {
       vin: newVin.trim().toUpperCase(),
       claimDate: new Date().toISOString().split('T')[0],
       issueDescription: newIssue.trim(),
-      evidencePhotos: [],
+      evidencePhotos: newEvidencePhotos,
       partsRequested: [],
       laborAmountToRecover: Number(newLaborAmount),
       partsAmountToRecover: Number(newPartsAmount),
@@ -109,6 +117,7 @@ export const BrandWarrantiesTab: React.FC = () => {
     setNewIssue('');
     setNewLaborAmount(0);
     setNewPartsAmount(0);
+    setNewEvidencePhotos([]);
     setShowAddModal(false);
   };
 
@@ -402,20 +411,36 @@ export const BrandWarrantiesTab: React.FC = () => {
                     </span>
                   </td>
                   <td className="py-3 px-4 text-center">
-                    {w.paymentStatus !== 'cobrada' && (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <button
-                        onClick={() => {
-                          updateBrandWarranty(w.id, {
-                            paymentStatus: 'cobrada',
-                            brandPaidDate: new Date().toISOString().split('T')[0],
-                          });
-                          showToast(`Garantía ${w.externalBrandFolio} marcada como cobrada (reflejada en Finanzas).`, 'success');
-                        }}
-                        className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[10px] font-bold hover:bg-emerald-700 transition cursor-pointer"
+                        type="button"
+                        onClick={() => setEvidenceWarrantyId(w.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-neutral-100 hover:bg-[#010101] hover:text-white text-[#010101] rounded-lg text-[10px] font-bold transition cursor-pointer"
+                        title="Gestionar fotografías de evidencia para planta"
                       >
-                        Marcar Cobrada
+                        <Camera className="w-3 h-3" />
+                        <span className="tabular-nums">
+                          {w.evidencePhotos && w.evidencePhotos.length > 0
+                            ? `${w.evidencePhotos.length} foto${w.evidencePhotos.length === 1 ? '' : 's'}`
+                            : 'Fotos'}
+                        </span>
                       </button>
-                    )}
+                      {w.paymentStatus !== 'cobrada' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateBrandWarranty(w.id, {
+                              paymentStatus: 'cobrada',
+                              brandPaidDate: new Date().toISOString().split('T')[0],
+                            });
+                            showToast(`Garantía ${w.externalBrandFolio} marcada como cobrada (reflejada en Finanzas).`, 'success');
+                          }}
+                          className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[10px] font-bold hover:bg-emerald-700 transition cursor-pointer"
+                        >
+                          Marcar Cobrada
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -549,22 +574,88 @@ export const BrandWarrantiesTab: React.FC = () => {
                 </div>
               </div>
 
+              <div className="p-3 rounded-xl bg-[#F8F9FA] border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={newEvidencePhotos}
+                  onChange={setNewEvidencePhotos}
+                  title="Evidencia Fotográfica para Planta (VIN, Odómetro y Falla)"
+                  subtitle="Adjunta fotos de la serie, kilometraje y defecto de fábrica para el dictamen."
+                  maxPhotos={8}
+                  compact
+                  emptyText="Sin fotos adjuntas aún. Puedes subirlas ahora o después desde la tabla."
+                />
+              </div>
+
               <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 border border-neutral-200 text-neutral-600 rounded-xl font-bold"
+                  onClick={() => {
+                    setShowAddModal(false);
+                    setNewEvidencePhotos([]);
+                  }}
+                  className="px-4 py-2 border border-neutral-200 text-neutral-600 rounded-xl font-bold cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#DD040F] text-white rounded-xl font-bold hover:bg-red-700"
+                  className="px-5 py-2 bg-[#DD040F] text-white rounded-xl font-bold hover:bg-red-700 cursor-pointer"
                 >
                   Registrar Expediente
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EVIDENCIA FOTOGRÁFICA DE GARANTÍA EXISTENTE */}
+      {activeEvidenceWarranty && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden border border-neutral-200">
+            <div className="bg-[#010101] px-5 py-4 text-white flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="font-black text-sm">
+                  Evidencia Fotográfica · {activeEvidenceWarranty.brand} ({activeEvidenceWarranty.externalBrandFolio})
+                </h3>
+                <p className="text-[11px] text-neutral-400">
+                  {activeEvidenceWarranty.clientName} · {activeEvidenceWarranty.motorcycleModel} · VIN: {activeEvidenceWarranty.vin || 'S/VIN'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEvidenceWarrantyId(null)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-700">
+                <strong className="text-[#010101]">Falla dictaminada: </strong>
+                {activeEvidenceWarranty.issueDescription}
+              </div>
+              <PhotoEvidenceUploader
+                photos={activeEvidenceWarranty.evidencePhotos || []}
+                onChange={(nextPhotos) => {
+                  updateBrandWarranty(activeEvidenceWarranty.id, { evidencePhotos: nextPhotos });
+                  showToast('Evidencia fotográfica de garantía sincronizada.', 'success');
+                }}
+                title="Fotos de Expediente para Armadora"
+                subtitle="Captura VIN, odómetro, pieza dañada y evidencia requerida por la marca."
+                maxPhotos={10}
+                emptyText="Aún no hay fotos en este expediente de garantía."
+              />
+            </div>
+            <div className="px-5 py-3 border-t border-neutral-100 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setEvidenceWarrantyId(null)}
+                className="px-4 py-2 rounded-xl bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -181,6 +181,7 @@ export interface ServiceOrder {
     createdAt?: string;
     reportedAt?: string;
     approvedByClient?: boolean;
+    photos?: string[];
   }[];
 }
 

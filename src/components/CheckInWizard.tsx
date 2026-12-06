@@ -26,6 +26,7 @@ import { HojaDeServicioPDFModal } from './HojaDeServicioPDFModal';
 import { TicketModal } from './TicketModal';
 import { WhatsAppModal } from './WhatsAppModal';
 import { ProfecoContractFormModal } from './ProfecoContractFormModal';
+import { PhotoEvidenceUploader } from './PhotoEvidenceUploader';
 
 interface CheckInWizardProps {
   onOrderCreated?: (order: ServiceOrder) => void;
@@ -140,6 +141,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({
   const [fuelLevel, setFuelLevel] = useState<FuelLevel>(50);
   const [diagramPoints, setDiagramPoints] = useState<DiagramPoint[]>([]);
   const [newPointLabel, setNewPointLabel] = useState('Rayón en tanque');
+  const [checkInPhotos, setCheckInPhotos] = useState<string[]>([]);
 
   // Observations & Service Items (Conceptos)
   const [observations, setObservations] = useState('');
@@ -424,7 +426,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({
           notes: dp.label,
         })),
         accessoriesLeft: [],
-        photos: [],
+        photos: checkInPhotos,
         notes: observations,
         // Official Sheet Data
         motoInventory,
@@ -1204,6 +1206,18 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({
           </div>
         </div>
 
+        {/* Evidencia Fotográfica de Ingreso (Check-in) */}
+        <div className="bg-white p-5 rounded-2xl border border-neutral-200">
+          <PhotoEvidenceUploader
+            photos={checkInPhotos}
+            onChange={setCheckInPhotos}
+            title="Evidencia Fotográfica de Ingreso (Check-in)"
+            subtitle="Toma fotos de la motocicleta al recibirla (tablero/km, estado exterior y posibles rayones o golpes previos)."
+            maxPhotos={8}
+            emptyText="Sin fotos de ingreso todavía. Usa 'Tomar Foto' desde el celular o 'Subir Galería'."
+          />
+        </div>
+
         {/* Submit Actions */}
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
@@ -1277,6 +1291,7 @@ export const CheckInWizard: React.FC<CheckInWizardProps> = ({
                 setCreatedOrder(null);
                 setObservations('');
                 setDiagramPoints([]);
+                setCheckInPhotos([]);
                 setConcepts([]);
                 setBrandWarrantyFolio('');
                 setIsWarrantyReentry(false);

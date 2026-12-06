@@ -6,6 +6,7 @@ import {
   Plus,
   Eye,
 } from 'lucide-react';
+import { PhotoEvidenceUploader } from '../../components/PhotoEvidenceUploader';
 
 interface AdditionalFindingsProps {
   mode: 'findings' | 'reentries';
@@ -37,6 +38,7 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
   const [findingDesc, setFindingDesc] = useState('');
   const [estimatedCost, setEstimatedCost] = useState<number>(0);
   const [reporterName, setReporterName] = useState(defaultReporter);
+  const [findingPhotos, setFindingPhotos] = useState<string[]>([]);
 
   useEffect(() => {
     if (scopedOrders.length > 0 && !scopedOrders.some((o) => o.id === selectedOrderId)) {
@@ -63,11 +65,13 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
       description: findingDesc.trim(),
       estimatedCost: Number(estimatedCost),
       reportedBy: reporterName.trim() || defaultReporter,
+      photos: findingPhotos.length > 0 ? findingPhotos : undefined,
     });
 
     showToast('Imprevisto reportado a Recepción y Cliente.', 'success');
     setFindingDesc('');
     setEstimatedCost(0);
+    setFindingPhotos([]);
     setShowAddModal(false);
   };
 
@@ -178,6 +182,16 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
                             <span className="text-[10px] text-neutral-500 block mt-1">
                               Reportó: {f.reportedBy} • {new Date(f.reportedAt || f.createdAt || Date.now()).toLocaleDateString('es-MX')}
                             </span>
+                            {f.photos && f.photos.length > 0 && (
+                              <div className="mt-2.5">
+                                <PhotoEvidenceUploader
+                                  photos={f.photos}
+                                  readOnly
+                                  compact
+                                  title="Evidencia del hallazgo"
+                                />
+                              </div>
+                            )}
                           </div>
 
                           {!f.approvedByClient && (
@@ -324,12 +338,21 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
       {/* MODAL REGISTRAR IMPREVISTO */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-neutral-200">
-            <div className="bg-[#010101] px-5 py-4 text-white flex items-center justify-between">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border border-neutral-200">
+            <div className="bg-[#010101] px-5 py-4 text-white flex items-center justify-between shrink-0">
               <h3 className="font-black text-sm">Reportar Imprevisto / Trabajo Adicional</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-neutral-400 hover:text-white">✕</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddModal(false);
+                  setFindingPhotos([]);
+                }}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
             </div>
-            <form onSubmit={handleCreateFinding} className="p-5 space-y-3 text-xs">
+            <form onSubmit={handleCreateFinding} className="p-5 space-y-3 text-xs overflow-y-auto">
               <div>
                 <label className="block font-bold text-neutral-700 mb-1">Orden de Trabajo *</label>
                 <select
@@ -385,17 +408,32 @@ export const AdditionalFindingsAndReentriesTab: React.FC<AdditionalFindingsProps
                 />
               </div>
 
+              <div className="p-3 rounded-xl bg-[#F8F9FA] border border-neutral-200">
+                <PhotoEvidenceUploader
+                  photos={findingPhotos}
+                  onChange={setFindingPhotos}
+                  title="Evidencia Fotográfica del Hallazgo"
+                  subtitle="Toma foto de la pieza dañada o desgastada para enviarla a Recepción y al Cliente."
+                  maxPhotos={4}
+                  compact
+                  emptyText="Opcional: adjunta fotos del daño encontrado al desarmar."
+                />
+              </div>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 border border-neutral-200 text-neutral-600 rounded-xl font-bold"
+                  onClick={() => {
+                    setShowAddModal(false);
+                    setFindingPhotos([]);
+                  }}
+                  className="px-4 py-2 border border-neutral-200 text-neutral-600 rounded-xl font-bold cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[#DD040F] text-white rounded-xl font-bold hover:bg-red-700"
+                  className="px-5 py-2 bg-[#DD040F] text-white rounded-xl font-bold hover:bg-red-700 cursor-pointer"
                 >
                   Enviar a Recepción y Cliente
                 </button>

@@ -15,8 +15,10 @@ import {
   CheckCircle2,
   X,
   Loader2,
+  Camera,
 } from 'lucide-react';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
+import { PhotoEvidenceUploader } from '../../components/PhotoEvidenceUploader';
 import { ComplaintsAndCampaignsTab } from './ComplaintsAndCampaignsTab';
 
 interface ClientPortalViewProps {
@@ -559,6 +561,39 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                 </div>
               </div>
 
+              {/* Galería de Evidencia Fotográfica (Solo Lectura para Cliente) */}
+              {((matchedOrder.checkIn?.photos?.length || 0) > 0 || (matchedOrder.diagnosticPhotos?.length || 0) > 0) && (
+                <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-5">
+                  <div className="flex items-center gap-2 border-b pb-3 border-neutral-100">
+                    <Camera className="w-5 h-5 text-[#DD040F]" />
+                    <div>
+                      <h4 className="font-extrabold text-sm text-[#010101]">
+                        Evidencia Fotográfica de tu Motocicleta
+                      </h4>
+                      <p className="text-xs text-neutral-500">
+                        Toca cualquier fotografía para verla en pantalla completa.
+                      </p>
+                    </div>
+                  </div>
+
+                  {matchedOrder.checkIn?.photos && matchedOrder.checkIn.photos.length > 0 && (
+                    <PhotoEvidenceUploader
+                      photos={matchedOrder.checkIn.photos}
+                      readOnly
+                      title="Fotografías de Ingreso (Check-in)"
+                    />
+                  )}
+
+                  {matchedOrder.diagnosticPhotos && matchedOrder.diagnosticPhotos.length > 0 && (
+                    <PhotoEvidenceUploader
+                      photos={matchedOrder.diagnosticPhotos}
+                      readOnly
+                      title="Evidencia de Diagnóstico, Reparación y Entrega"
+                    />
+                  )}
+                </div>
+              )}
+
               {/* Customer Satisfaction Rating Section (Fase 7) */}
               {matchedOrder.status === 'entregado' && (
                 <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
@@ -722,6 +757,18 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                     </strong>
                   </div>
                 </div>
+
+                {matchedOrder.diagnosticPhotos && matchedOrder.diagnosticPhotos.length > 0 && (
+                  <div className="pt-3 border-t border-neutral-100">
+                    <PhotoEvidenceUploader
+                      photos={matchedOrder.diagnosticPhotos}
+                      readOnly
+                      compact
+                      title="Evidencia Fotográfica de Diagnóstico y Piezas"
+                      subtitle="Fotos tomadas por el taller para respaldar los conceptos presupuestados."
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Hallazgos Adicionales reportados por el mecánico */}
@@ -743,36 +790,47 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                     {matchedOrder.additionalFindings.map((finding) => (
                       <div
                         key={finding.id}
-                        className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                        className={`p-4 rounded-xl border space-y-3 ${
                           finding.approvedByClient
                             ? 'bg-emerald-50/50 border-emerald-200'
                             : 'bg-amber-50/60 border-amber-200'
                         }`}
                       >
-                        <div className="space-y-1 max-w-lg">
-                          <p className="font-bold text-xs text-[#010101]">{finding.description}</p>
-                          <p className="text-[11px] text-neutral-500">
-                            Reportado por {finding.reportedBy} • Costo estimado:{' '}
-                            <strong className="font-mono text-[#010101]">
-                              ${finding.estimatedCost.toLocaleString('es-MX')} MXN
-                            </strong>
-                          </p>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1 max-w-lg">
+                            <p className="font-bold text-xs text-[#010101]">{finding.description}</p>
+                            <p className="text-[11px] text-neutral-500">
+                              Reportado por {finding.reportedBy} • Costo estimado:{' '}
+                              <strong className="font-mono text-[#010101]">
+                                ${finding.estimatedCost.toLocaleString('es-MX')} MXN
+                              </strong>
+                            </p>
+                          </div>
+
+                          {finding.approvedByClient ? (
+                            <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Autorizado</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleApproveFinding(finding.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#DD040F] hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-60"
+                            >
+                              Autorizar Trabajo Adicional
+                            </button>
+                          )}
                         </div>
 
-                        {finding.approvedByClient ? (
-                          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Autorizado</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={actionBusy}
-                            onClick={() => handleApproveFinding(finding.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#DD040F] hover:bg-red-700 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-60"
-                          >
-                            Autorizar Trabajo Adicional
-                          </button>
+                        {finding.photos && finding.photos.length > 0 && (
+                          <PhotoEvidenceUploader
+                            photos={finding.photos}
+                            readOnly
+                            compact
+                            title="Evidencia fotográfica del hallazgo"
+                          />
                         )}
                       </div>
                     ))}
