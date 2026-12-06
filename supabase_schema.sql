@@ -1,0 +1,713 @@
+-- ============================================================================
+-- QROMOTOS / MOTOFLOW CRM — ESQUEMA COMPLETO PARA SUPABASE (POSTGRESQL)
+-- Proyecto: motoflow@appdesignsoftware.com's Project
+-- Project ID: pjhprgzbehjfxlkrujxm
+-- URL: https://pjhprgzbehjfxlkrujxm.supabase.co
+-- Incluye: 17 tablas, índices, triggers, políticas RLS y datos de muestra
+--          marcados con is_sample = TRUE para borrado permanente limpio.
+-- ============================================================================
+
+-- ============================================================================
+-- 1. CONFIGURACIÓN DEL TALLER Y BANDERA PERSISTENTE DE DATOS DE MUESTRA
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS workshop_settings (
+    id TEXT PRIMARY KEY DEFAULT 'default',
+    workshop_name TEXT NOT NULL DEFAULT 'QROMOTOS',
+    legal_name TEXT NOT NULL DEFAULT 'Luis Horacio Aguilar Pliego',
+    tax_id TEXT DEFAULT 'AUPL650426864',
+    address TEXT DEFAULT '',
+    phone TEXT DEFAULT '',
+    whatsapp TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    website TEXT DEFAULT '',
+    logo_url TEXT DEFAULT '',
+    currency_symbol TEXT DEFAULT '$',
+    tax_percentage NUMERIC(5, 2) DEFAULT 16.00,
+    standard_labor_hour_rate NUMERIC(12, 2) DEFAULT 450.00,
+    warranty_policy TEXT DEFAULT '',
+    profeco_registration_number TEXT DEFAULT '5126-2025',
+    profeco_registration_date TEXT DEFAULT '25 de septiembre de 2025',
+    profeco_representative TEXT DEFAULT 'Luis Horacio Aguilar Pliego',
+    profeco_schedule_attention TEXT DEFAULT 'L - V 10:00 am a 18:00 hrs y sábados de 10:00 am a 14:00 hrs',
+    profeco_default_warranty_days INT DEFAULT 90,
+    profeco_default_penalty_percent NUMERIC(5, 2) DEFAULT 15.00,
+    profeco_default_test_radius_km INT DEFAULT 5,
+    profeco_default_cancellation_days INT DEFAULT 5,
+    sample_data_cleared BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 2. PERSONAL Y COMISIONES
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS staff (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    phone TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    active BOOLEAN DEFAULT TRUE,
+    commission_percentage NUMERIC(5, 2) DEFAULT 0,
+    specialty TEXT DEFAULT '',
+    jobs_completed INT DEFAULT 0,
+    base_salary NUMERIC(12, 2) DEFAULT 0,
+    nss_imss TEXT DEFAULT '',
+    payroll_frequency TEXT DEFAULT 'quincenal',
+    bank_account TEXT DEFAULT '',
+    curp TEXT DEFAULT '',
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 3. CLIENTES CRM
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    phone TEXT DEFAULT '',
+    whatsapp TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    tax_id TEXT DEFAULT '',
+    motorcycle_ids JSONB DEFAULT '[]'::jsonb,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 4. MOTOCICLETAS
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS motorcycles (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT,
+    brand TEXT NOT NULL,
+    model TEXT NOT NULL,
+    year INT DEFAULT 2024,
+    displacement TEXT DEFAULT '',
+    plate TEXT DEFAULT '',
+    vin TEXT DEFAULT '',
+    color TEXT DEFAULT '',
+    current_mileage INT DEFAULT 0,
+    last_service_date TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 5. INVENTARIO Y CATÁLOGO DE REFACCIONES (Compatible con Importación Excel/CSV)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS inventory (
+    id TEXT PRIMARY KEY,
+    clave VARCHAR(120) UNIQUE NOT NULL,
+    descripcion TEXT NOT NULL,
+    marca VARCHAR(100) DEFAULT 'Universal',
+    categoria VARCHAR(100) DEFAULT 'General',
+    modelos_compatibles JSONB DEFAULT '[]'::jsonb,
+    precio_costo NUMERIC(12, 2) DEFAULT 0.00,
+    precio_unitario NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+    existencias NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+    valor_total NUMERIC(14, 2) GENERATED ALWAYS AS (precio_unitario * existencias) STORED,
+    stock_minimo NUMERIC(10, 2) DEFAULT 5.00,
+    ubicacion VARCHAR(100) DEFAULT 'Almacén Principal',
+    departamento VARCHAR(100) DEFAULT 'Refacciones',
+    unidad VARCHAR(50) DEFAULT 'PZA',
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 6. ÓRDENES DE SERVICIO (KANBAN, CHECK-IN, COTIZACIÓN, CRONÓMETRO)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS service_orders (
+    id TEXT PRIMARY KEY,
+    order_number INT NOT NULL,
+    customer_id TEXT,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT DEFAULT '',
+    customer_email TEXT DEFAULT '',
+    motorcycle_id TEXT,
+    motorcycle_info JSONB NOT NULL DEFAULT '{}'::jsonb,
+    reason_for_visit TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    priority TEXT DEFAULT 'normal',
+    assigned_mechanic_id TEXT,
+    assigned_mechanic_name TEXT,
+    check_in JSONB NOT NULL DEFAULT '{}'::jsonb,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    subtotal NUMERIC(12, 2) DEFAULT 0,
+    tax NUMERIC(12, 2) DEFAULT 0,
+    total NUMERIC(12, 2) DEFAULT 0,
+    deposit NUMERIC(12, 2) DEFAULT 0,
+    payments JSONB NOT NULL DEFAULT '[]'::jsonb,
+    time_logs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    total_worked_seconds INT DEFAULT 0,
+    is_timer_running BOOLEAN DEFAULT FALSE,
+    timer_started_at BIGINT,
+    diagnostic_notes TEXT,
+    diagnostic_photos JSONB DEFAULT '[]'::jsonb,
+    quality_checklist JSONB NOT NULL DEFAULT '[]'::jsonb,
+    washed_and_cleaned BOOLEAN DEFAULT FALSE,
+    ready_notified_at TEXT,
+    checkout_signature TEXT,
+    checkout_notes TEXT,
+    satisfaction_rating JSONB,
+    next_service_reminder_date TEXT,
+    notes TEXT,
+    estimated_total NUMERIC(12, 2),
+    service_type TEXT,
+    brand_warranty_folio TEXT,
+    is_warranty_reentry BOOLEAN DEFAULT FALSE,
+    promised_delivery_date TEXT,
+    additional_findings JSONB DEFAULT '[]'::jsonb,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 7. CONTRATOS DE ADHESIÓN PROFECO
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS profeco_contracts (
+    id TEXT PRIMARY KEY,
+    contract_number TEXT NOT NULL,
+    order_id TEXT,
+    date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'borrador',
+    provider_name TEXT,
+    provider_representative TEXT,
+    provider_rfc TEXT,
+    provider_address TEXT,
+    provider_phone TEXT,
+    provider_email TEXT,
+    profeco_registration_number TEXT,
+    profeco_registration_date TEXT,
+    schedule_attention TEXT,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT,
+    customer_email TEXT,
+    customer_address TEXT,
+    customer_rfc TEXT,
+    motorcycle_brand TEXT,
+    motorcycle_model TEXT,
+    motorcycle_year TEXT,
+    motorcycle_plate TEXT,
+    motorcycle_vin TEXT,
+    motorcycle_color TEXT,
+    motorcycle_mileage TEXT,
+    service_description TEXT,
+    agreed_budget NUMERIC(12, 2) DEFAULT 0,
+    deposit NUMERIC(12, 2) DEFAULT 0,
+    pending_balance NUMERIC(12, 2) DEFAULT 0,
+    delivery_date TEXT,
+    warranty_days INT DEFAULT 90,
+    test_radius_km INT DEFAULT 5,
+    penalty_percent NUMERIC(5, 2) DEFAULT 15,
+    storage_wait_hours INT DEFAULT 48,
+    cancellation_days INT DEFAULT 5,
+    notes TEXT,
+    consumer_signature TEXT,
+    provider_signature TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 8. GASTOS Y EGRESOS OPERATIVOS (FINANZAS & SAT)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS expenses (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    category TEXT NOT NULL,
+    amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    payment_method TEXT DEFAULT 'efectivo',
+    invoice_number TEXT,
+    tax_deductible BOOLEAN DEFAULT FALSE,
+    notes TEXT,
+    registered_by TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 9. PROVEEDORES
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS suppliers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    rfc TEXT,
+    contact_person TEXT,
+    phone TEXT DEFAULT '',
+    email TEXT,
+    address TEXT,
+    category TEXT,
+    credit_days INT DEFAULT 15,
+    credit_limit NUMERIC(12, 2) DEFAULT 0,
+    current_balance NUMERIC(12, 2) DEFAULT 0,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 10. FACTURAS DE PROVEEDORES (CUENTAS POR PAGAR)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS supplier_invoices (
+    id TEXT PRIMARY KEY,
+    supplier_id TEXT,
+    supplier_name TEXT NOT NULL,
+    invoice_number TEXT NOT NULL,
+    date TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    total_amount NUMERIC(12, 2) DEFAULT 0,
+    paid_amount NUMERIC(12, 2) DEFAULT 0,
+    pending_amount NUMERIC(12, 2) DEFAULT 0,
+    status TEXT DEFAULT 'pendiente',
+    items JSONB DEFAULT '[]'::jsonb,
+    notes TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 11. NÓMINA FORMAL E IMSS
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS payroll_records (
+    id TEXT PRIMARY KEY,
+    staff_id TEXT,
+    staff_name TEXT NOT NULL,
+    role TEXT,
+    period TEXT NOT NULL,
+    base_salary NUMERIC(12, 2) DEFAULT 0,
+    commissions_earned NUMERIC(12, 2) DEFAULT 0,
+    bonus NUMERIC(12, 2) DEFAULT 0,
+    deductions NUMERIC(12, 2) DEFAULT 0,
+    net_pay NUMERIC(12, 2) DEFAULT 0,
+    status TEXT DEFAULT 'borrador',
+    paid_at TEXT,
+    payment_method TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 12. CORTE DIARIO DE CAJA (ARQUEO)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS cash_cuts (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    initial_cash NUMERIC(12, 2) DEFAULT 0,
+    total_cash_sales NUMERIC(12, 2) DEFAULT 0,
+    total_card_sales NUMERIC(12, 2) DEFAULT 0,
+    total_transfer_sales NUMERIC(12, 2) DEFAULT 0,
+    total_cash_expenses NUMERIC(12, 2) DEFAULT 0,
+    expected_cash_in_drawer NUMERIC(12, 2) DEFAULT 0,
+    actual_cash_in_drawer NUMERIC(12, 2) DEFAULT 0,
+    difference NUMERIC(12, 2) DEFAULT 0,
+    status TEXT DEFAULT 'abierta',
+    notes TEXT,
+    closed_by TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 13. VENTAS DE MOSTRADOR (POS REFACCIONES)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS counter_sales (
+    id TEXT PRIMARY KEY,
+    folio TEXT NOT NULL,
+    date TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    subtotal NUMERIC(12, 2) DEFAULT 0,
+    tax NUMERIC(12, 2) DEFAULT 0,
+    total NUMERIC(12, 2) DEFAULT 0,
+    payment_method TEXT DEFAULT 'efectivo',
+    attended_by TEXT,
+    discount NUMERIC(12, 2) DEFAULT 0,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 14. KARDEX / MOVIMIENTOS DE ALMACÉN
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS inventory_movements (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    item_id TEXT,
+    part_number TEXT,
+    item_name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    quantity NUMERIC(10, 2) NOT NULL,
+    previous_stock NUMERIC(10, 2) DEFAULT 0,
+    new_stock NUMERIC(10, 2) DEFAULT 0,
+    reference TEXT,
+    cost NUMERIC(12, 2),
+    user_name TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 15. MARCAS & GARANTÍAS B2B
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS brand_warranties (
+    id TEXT PRIMARY KEY,
+    brand TEXT NOT NULL,
+    external_brand_folio TEXT NOT NULL,
+    order_id TEXT,
+    client_name TEXT NOT NULL,
+    client_phone TEXT,
+    motorcycle_model TEXT,
+    vin TEXT,
+    claim_date TEXT,
+    issue_description TEXT,
+    evidence_photos JSONB DEFAULT '[]'::jsonb,
+    parts_requested JSONB DEFAULT '[]'::jsonb,
+    labor_amount_to_recover NUMERIC(12, 2) DEFAULT 0,
+    parts_amount_to_recover NUMERIC(12, 2) DEFAULT 0,
+    total_to_recover NUMERIC(12, 2) DEFAULT 0,
+    payer_responsible TEXT DEFAULT 'marca',
+    brand_response_status TEXT DEFAULT 'en_revision',
+    payment_status TEXT DEFAULT 'pendiente',
+    brand_invoice_number TEXT,
+    brand_paid_date TEXT,
+    notes TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 16. QUEJAS Y SATISFACCIÓN DEL CLIENTE
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS customer_complaints (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    customer_id TEXT,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT,
+    order_id TEXT,
+    type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT DEFAULT 'abierta',
+    resolution_notes TEXT,
+    resolved_at TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- 17. CONTROL DE MARCAS (VENTO, DINAMO, MB, BDS, VELOCI, CARABELA)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS brand_control_records (
+    id TEXT PRIMARY KEY,
+    brand TEXT NOT NULL CHECK (brand IN ('vento', 'dinamo', 'mb', 'bds', 'veloci', 'carabela')),
+    vin_or_chassis TEXT,
+    modelo TEXT,
+    fecha TEXT,
+    facturado TEXT,
+    cobrado_pagado TEXT,
+    record_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
+-- ÍNDICES DE RENDIMIENTO
+-- ============================================================================
+CREATE INDEX IF NOT EXISTS idx_inventory_clave ON inventory(clave);
+CREATE INDEX IF NOT EXISTS idx_inventory_categoria ON inventory(categoria);
+CREATE INDEX IF NOT EXISTS idx_inventory_existencias ON inventory(existencias);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON service_orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_customer ON service_orders(customer_id);
+CREATE INDEX IF NOT EXISTS idx_brand_control_brand ON brand_control_records(brand);
+CREATE INDEX IF NOT EXISTS idx_brand_control_vin ON brand_control_records(vin_or_chassis);
+
+-- ============================================================================
+-- TRIGGER AUTOMÁTICO DE UPDATED_AT PARA INVENTARIO
+-- ============================================================================
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+   NEW.updated_at = NOW();
+   RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_inventory_updated_at ON inventory;
+CREATE TRIGGER trg_inventory_updated_at
+BEFORE UPDATE ON inventory
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+DROP TRIGGER IF EXISTS trg_orders_updated_at ON service_orders;
+CREATE TRIGGER trg_orders_updated_at
+BEFORE UPDATE ON service_orders
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- ============================================================================
+-- SEGURIDAD ROW LEVEL SECURITY (RLS) PARA ACCESO CON PUBLISHABLE KEY
+-- ============================================================================
+DO $$
+DECLARE
+    tbl TEXT;
+    tables TEXT[] := ARRAY[
+        'workshop_settings', 'staff', 'customers', 'motorcycles', 'inventory',
+        'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
+        'supplier_invoices', 'payroll_records', 'cash_cuts', 'counter_sales',
+        'inventory_movements', 'brand_warranties', 'customer_complaints',
+        'brand_control_records'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY tables LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS "allow_app_access_%s" ON %I;', tbl, tbl);
+        EXECUTE format('CREATE POLICY "allow_app_access_%s" ON %I FOR ALL USING (true) WITH CHECK (true);', tbl, tbl);
+    END LOOP;
+END $$;
+
+-- ============================================================================
+-- DATOS DE MUESTRA INICIALES (Todos marcados con is_sample = TRUE)
+-- Al presionar "Borrar Muestra" en el sistema, estos registros se eliminan
+-- definitivamente de Supabase y sample_data_cleared pasa a TRUE.
+-- ============================================================================
+
+-- 1. Ajustes iniciales del taller
+INSERT INTO workshop_settings (
+    id, workshop_name, legal_name, tax_id, address, phone, whatsapp, email, website,
+    logo_url, currency_symbol, tax_percentage, standard_labor_hour_rate, warranty_policy,
+    profeco_registration_number, profeco_registration_date, profeco_representative,
+    profeco_schedule_attention, profeco_default_warranty_days, profeco_default_penalty_percent,
+    profeco_default_test_radius_km, profeco_default_cancellation_days, sample_data_cleared
+) VALUES (
+    'default', 'QROMOTOS', 'Luis Horacio Aguilar Pliego', 'AUPL650426864',
+    'Matriz: Av. Const. Ote. #17 Col. San Francisquito, C.P. 76058, Qro • Sucursal: Av. de la Luz #344A, Col. Satélite, C.P. 76110, Qro.',
+    '(442) 224 9069 / (442) 736 1361', '+52 442 224 9069', 'qromotos@gmail.com', 'https://qromotos.com',
+    'https://appdesignproyectos.com/qromotoslogo.png', '$', 16, 450,
+    'Garantía de 90 días contados a partir de la entrega de la motocicleta en mano de obra y refacciones (Registro Oficial PROFECO 5126-2025).',
+    '5126-2025', '25 de septiembre de 2025', 'Luis Horacio Aguilar Pliego',
+    'L - V 10:00 am a 18:00 hrs y sábados de 10:00 am a 14:00 hrs', 90, 15, 5, 5, FALSE
+) ON CONFLICT (id) DO NOTHING;
+
+-- 2. Personal de muestra
+INSERT INTO staff (id, full_name, role, phone, email, active, commission_percentage, specialty, jobs_completed, base_salary, nss_imss, payroll_frequency, bank_account, curp, is_sample) VALUES
+('staff-1', 'Carlos Mendoza', 'admin', '+52 55 4192 8830', 'carlos.mendoza@crmmotos.com', TRUE, 0, 'Dirección General & Diagnóstico Avanzado', 142, 12500, '3819-84-1290-3', 'quincenal', 'BBVA: 012680015928371901', 'MEPC840512HQRNRL02', TRUE),
+('staff-2', 'Valeria Ramos', 'reception', '+52 55 8392 1102', 'valeria.recepcion@crmmotos.com', TRUE, 5, 'Atención al Cliente, Cotizaciones y Garantías', 310, 7200, '5201-95-3819-1', 'quincenal', 'Banamex: 0026807019283741', 'RAMV950819MQRNLL08', TRUE),
+('staff-3', 'Miguel "Micky" Torres', 'mechanic', '+52 55 7719 3320', 'miguel.mecanico@crmmotos.com', TRUE, 20, 'Motores 4T de Alta Cilindrada & Inyección Electrónica', 184, 5500, '4190-88-2819-2', 'semanal', 'Santander: 0146806059281726', 'TORM880315HQRNRL05', TRUE),
+('staff-4', 'Jorge Salgado', 'mechanic', '+52 55 6281 9940', 'jorge.mecanico@crmmotos.com', TRUE, 18, 'Suspensiones Invertidas, Frenos ABS & Mantenimiento Preventivo', 139, 5200, '6192-92-4910-4', 'semanal', 'Banorte: 0726800109283716', 'SALJ920622HQRNRL09', TRUE),
+('staff-5', 'Roberto Gómez', 'warehouse', '+52 55 3301 4410', 'almacen@crmmotos.com', TRUE, 0, 'Gestión de Inventarios y Logística de Refacciones', 420, 6800, '2910-91-3829-5', 'quincenal', 'BBVA: 012680029102938475', 'GOMR910110HQRNRL01', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 3. Clientes de muestra
+INSERT INTO customers (id, full_name, phone, whatsapp, email, address, tax_id, motorcycle_ids, is_sample, created_at) VALUES
+('cust-1', 'Alejandro Morales Rivera', '+52 55 1234 5678', '+52 55 1234 5678', 'alejandro.morales@gmail.com', 'Calle Durango 89, Col. Roma Norte, CDMX', 'MORA880415HDF', '["moto-1"]'::jsonb, TRUE, '2026-08-10T10:00:00Z'),
+('cust-2', 'Daniela Soto Garza', '+52 55 8765 4321', '+52 55 8765 4321', 'daniela.soto@hotmail.com', 'Av. Revolución 410, Benito Juárez, CDMX', 'SOGD920722MDF', '["moto-2"]'::jsonb, TRUE, '2026-09-02T11:30:00Z'),
+('cust-3', 'Ricardo Herrera Cruz', '+52 55 9944 2211', '+52 55 9944 2211', 'ricardo.herrera@outlook.com', 'Eje Central 1205, Portales Norte, CDMX', '', '["moto-3"]'::jsonb, TRUE, '2026-09-18T14:15:00Z'),
+('cust-4', 'Sofía Montiel Vaca', '+52 55 4433 2211', '+52 55 4433 2211', 'sofia.montiel@icloud.com', 'Calz. Tlalpan 2300, Coyoacán, CDMX', '', '["moto-4"]'::jsonb, TRUE, '2026-10-01T09:40:00Z')
+ON CONFLICT (id) DO NOTHING;
+
+-- 4. Motocicletas de muestra
+INSERT INTO motorcycles (id, customer_id, brand, model, year, displacement, plate, vin, color, current_mileage, last_service_date, is_sample) VALUES
+('moto-1', 'cust-1', 'Yamaha', 'MT-07 ABS', 2024, '689cc', '84K-DF-3', 'JYARN53E8PA041928', 'Cyan Storm / Negro Mate', 12450, '2026-06-15T09:00:00Z', TRUE),
+('moto-2', 'cust-2', 'KTM', 'Duke 390 NG', 2023, '373cc', '62T-BC-9', 'VBKMDJ402PM819022', 'Naranja Racing / Blanco', 8900, '2026-07-20T10:00:00Z', TRUE),
+('moto-3', 'cust-3', 'Honda', 'CB650R Neo Sports', 2024, '649cc', '19M-GH-5', 'JH2RC97A0PK002194', 'Rojo Grand Prix', 15200, '2026-08-05T12:00:00Z', TRUE),
+('moto-4', 'cust-4', 'Bajaj', 'Pulsar NS200 FI', 2023, '199cc', '33P-XY-1', 'MD2A24FY3NCD49102', 'Negro Ébano / Gris Grafito', 21300, '2026-05-12T16:00:00Z', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 5. Inventario de muestra
+INSERT INTO inventory (id, clave, descripcion, marca, categoria, modelos_compatibles, precio_costo, precio_unitario, existencias, stock_minimo, ubicacion, departamento, unidad, is_sample) VALUES
+('inv-1', 'MOT-7100-10W40', 'Aceite Sintético Motul 7100 4T 10W-40 (1L)', 'Motul', 'aceites_fluidos', '["Yamaha MT-07","Honda CB650R","KTM Duke 390","Bajaj Pulsar NS200","Universal 4T"]'::jsonb, 220, 380, 24, 8, 'Estante A-1', 'Refacciones', 'PZA', TRUE),
+('inv-2', 'HIF-HF204RC', 'Filtro de Aceite Hiflofiltro Racing HF204RC', 'Hiflofiltro', 'filtros', '["Yamaha MT-07","Honda CB650R","Yamaha R3","Kawasaki Ninja 400"]'::jsonb, 130, 260, 14, 6, 'Estante A-2', 'Refacciones', 'PZA', TRUE),
+('inv-3', 'BRE-07YA23SA', 'Juego de Balatas Delanteras Sinterizadas SA', 'Brembo', 'frenos', '["Yamaha MT-07","Yamaha MT-09","Yamaha Tracer 700"]'::jsonb, 580, 950, 5, 4, 'Cajón F-03', 'Refacciones', 'PZA', TRUE),
+('inv-4', 'NGK-LMAR9AI-8', 'Bujía Láser Iridium NGK LMAR9AI-8', 'NGK', 'electricidad', '["Yamaha MT-07","KTM Duke 390","Yamaha Ténéré 700"]'::jsonb, 180, 340, 16, 8, 'Cajón E-01', 'Refacciones', 'PZA', TRUE),
+('inv-5', 'DID-525VX3-120', 'Cadena Transmisión Sellada D.I.D 525 VX3 X-Ring Gold', 'D.I.D', 'transmision', '["Honda CB650R","Yamaha MT-07","Kawasaki Z650"]'::jsonb, 1400, 2350, 3, 3, 'Estante T-01', 'Refacciones', 'PZA', TRUE),
+('inv-6', 'MOT-BRAKE-5.1', 'Líquido de Frenos Sintético Motul DOT 5.1 (500ml)', 'Motul', 'aceites_fluidos', '["Universal ABS y No-ABS"]'::jsonb, 110, 220, 9, 5, 'Estante A-3', 'Refacciones', 'PZA', TRUE),
+('inv-7', 'EBC-FA209-2HH', 'Pastillas Freno Doble-H Sinterizadas EBC', 'EBC Brakes', 'frenos', '["KTM Duke 390","Bajaj Dominar 400","Bajaj Pulsar NS200"]'::jsonb, 320, 590, 2, 5, 'Cajón F-01', 'Refacciones', 'PZA', TRUE),
+('inv-8', 'MIC-PILOT-180', 'Neumático Trasero Michelin Road 6 (180/55 ZR17)', 'Michelin', 'neumaticos', '["Yamaha MT-07","Honda CB650R","Kawasaki Z900"]'::jsonb, 2850, 4200, 1, 2, 'Rack Neumáticos', 'Refacciones', 'PZA', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 6. Órdenes de Servicio de muestra
+INSERT INTO service_orders (
+    id, order_number, created_at, updated_at, customer_id, customer_name, customer_phone, customer_email,
+    motorcycle_id, motorcycle_info, reason_for_visit, status, priority, assigned_mechanic_id, assigned_mechanic_name,
+    check_in, items, subtotal, tax, total, deposit, payments, time_logs, total_worked_seconds, is_timer_running,
+    diagnostic_notes, diagnostic_photos, quality_checklist, washed_and_cleaned, ready_notified_at,
+    checkout_notes, satisfaction_rating, next_service_reminder_date, is_sample
+) VALUES
+(
+    'OS-1001', 1001, '2026-10-21T08:30:00Z', '2026-10-21T14:20:00Z', 'cust-1', 'Alejandro Morales Rivera', '+52 55 1234 5678', 'alejandro.morales@gmail.com',
+    'moto-1', '{"brand":"Yamaha","model":"MT-07 ABS","year":2024,"displacement":"689cc","plate":"84K-DF-3","vin":"JYARN53E8PA041928","color":"Cyan Storm / Negro Mate"}'::jsonb,
+    'Servicio mayor de 12,000 km + Ruido metálico al frenar con la rueda delantera', 'en_reparacion', 'alta', 'staff-3', 'Miguel "Micky" Torres',
+    '{"fuelLevel":75,"mileage":12450,"damages":[{"zone":"carenado_der","type":"rayón","severity":"leve","notes":"Pequeño raspón de estacionamiento en el deflector plástico derecho."}],"accessoriesLeft":["Casco Shark Spartan GT","Llave de repuesto","Candado de disco con alarma"],"photos":[],"notes":"Cliente solicita conservar refacciones viejas para verificación."}'::jsonb,
+    '[{"id":"item-1","description":"Mano de obra: Servicio Mayor de Mantenimiento (Reglaje, fluidos, bujías)","type":"mano_de_obra","quantity":1,"unitPrice":1200,"totalPrice":1200,"approvedByClient":true},{"id":"item-2","description":"Aceite Sintético Motul 7100 4T 10W-40 (3L)","type":"repuesto","partNumber":"MOT-7100-10W40","quantity":3,"unitPrice":380,"totalPrice":1140,"approvedByClient":true,"isDispensed":true},{"id":"item-3","description":"Filtro de Aceite Hiflofiltro Racing HF204RC","type":"repuesto","partNumber":"HIF-HF204RC","quantity":1,"unitPrice":260,"totalPrice":260,"approvedByClient":true,"isDispensed":true},{"id":"item-4","description":"Bujía Láser Iridium NGK LMAR9AI-8 (Par)","type":"repuesto","partNumber":"NGK-LMAR9AI-8","quantity":2,"unitPrice":340,"totalPrice":680,"approvedByClient":true,"isDispensed":true},{"id":"item-5","description":"Juego de Balatas Delanteras Sinterizadas Brembo","type":"repuesto","partNumber":"BRE-07YA23SA","quantity":2,"unitPrice":950,"totalPrice":1900,"approvedByClient":true,"isDispensed":false},{"id":"item-6","description":"Mano de obra: Cambio y purgado de líquido de frenos con Motul DOT 5.1","type":"mano_de_obra","quantity":1,"unitPrice":450,"totalPrice":450,"approvedByClient":true}]'::jsonb,
+    5630, 900.8, 6530.8, 2000,
+    '[{"id":"pay-1","method":"transferencia","amount":2000,"date":"2026-10-21T08:45:00Z","reference":"BBVA-9018442","invoiceNumber":"ANT-1001"}]'::jsonb,
+    '[{"id":"t-1","mechanicId":"staff-3","mechanicName":"Miguel \"Micky\" Torres","startTime":"2026-10-21T09:30:00Z","endTime":"2026-10-21T12:00:00Z","secondsElapsed":9000,"notes":"Drenado de aceite, cambio de filtro y desmonte de bujías."}]'::jsonb,
+    9000, FALSE,
+    'Balatas delanteras completamente cristalizadas con menos de 1mm de pasta. Se requiere reemplazo urgente por seguridad.', '[]'::jsonb,
+    '[{"key":"brakes","label":"Verificación de frenos delantero y trasero","checked":false},{"key":"chain","label":"Tensión y lubricación de cadena","checked":true,"verifiedBy":"Miguel Torres"},{"key":"tires","label":"Presión de llantas (33 PSI del / 36 PSI tras)","checked":true,"verifiedBy":"Miguel Torres"},{"key":"lights","label":"Luces, direccionales y claxon","checked":true,"verifiedBy":"Miguel Torres"},{"key":"fluids","label":"Niveles de refrigerante y aceite","checked":true,"verifiedBy":"Miguel Torres"},{"key":"road_test","label":"Prueba de ruta en carretera","checked":false}]'::jsonb,
+    FALSE, NULL, NULL, NULL, NULL, TRUE
+),
+(
+    'OS-1002', 1002, '2026-10-21T09:15:00Z', '2026-10-21T11:00:00Z', 'cust-2', 'Daniela Soto Garza', '+52 55 8765 4321', 'daniela.soto@hotmail.com',
+    'moto-2', '{"brand":"KTM","model":"Duke 390 NG","year":2023,"displacement":"373cc","plate":"62T-BC-9","vin":"VBKMDJ402PM819022","color":"Naranja Racing / Blanco"}'::jsonb,
+    'Testigo de Check Engine encendido + Pérdida intermitente de potencia en bajas revoluciones', 'esperando_aprobacion', 'urgente', 'staff-4', 'Jorge Salgado',
+    '{"fuelLevel":50,"mileage":8900,"damages":[{"zone":"manubrio","type":"rayón","severity":"leve","notes":"Contrapeso del manubrio izquierdo con desgaste."}],"accessoriesLeft":["Casco HJC RPHA 11","Soporte de celular QuadLock"],"photos":[],"notes":"La moto se apagó de repente en un semáforo ayer."}'::jsonb,
+    '[{"id":"item-201","description":"Mano de obra: Diagnóstico con escáner OBD2 y limpieza ultrasónica de inyector","type":"mano_de_obra","quantity":1,"unitPrice":850,"totalPrice":850,"approvedByClient":true},{"id":"item-202","description":"Bujía Láser Iridium NGK","type":"repuesto","partNumber":"NGK-LMAR9AI-8","quantity":1,"unitPrice":340,"totalPrice":340,"approvedByClient":true},{"id":"item-203","description":"Pastillas Freno Doble-H Sinterizadas EBC (Recomendado por desgaste)","type":"repuesto","partNumber":"EBC-FA209-2HH","quantity":1,"unitPrice":590,"totalPrice":590,"approvedByClient":false},{"id":"item-204","description":"Mano de obra: Calibración de sensor TPS y cuerpo de aceleración","type":"mano_de_obra","quantity":1,"unitPrice":600,"totalPrice":600,"approvedByClient":false}]'::jsonb,
+    2380, 380.8, 2760.8, 500,
+    '[{"id":"pay-2","method":"efectivo","amount":500,"date":"2026-10-21T09:20:00Z","invoiceNumber":"ANT-1002"}]'::jsonb,
+    '[{"id":"t-2","mechanicId":"staff-4","mechanicName":"Jorge Salgado","startTime":"2026-10-21T10:00:00Z","endTime":"2026-10-21T11:00:00Z","secondsElapsed":3600,"notes":"Escaneo realizado: Código P0122 (Bajo voltaje sensor TPS). Inyector con suciedad."}]'::jsonb,
+    3600, FALSE,
+    'El sensor TPS descalibrado provocaba mezcla pobre. Se requiere calibración y reemplazo preventivo de bujía sulfatada.', '[]'::jsonb,
+    '[{"key":"brakes","label":"Verificación de frenos delantero y trasero","checked":false},{"key":"chain","label":"Tensión y lubricación de cadena","checked":false}]'::jsonb,
+    FALSE, NULL, NULL, NULL, NULL, TRUE
+),
+(
+    'OS-1003', 1003, '2026-10-21T11:40:00Z', '2026-10-21T12:00:00Z', 'cust-3', 'Ricardo Herrera Cruz', '+52 55 9944 2211', 'ricardo.herrera@outlook.com',
+    'moto-3', '{"brand":"Honda","model":"CB650R Neo Sports","year":2024,"displacement":"649cc","plate":"19M-GH-5","vin":"JH2RC97A0PK002194","color":"Rojo Grand Prix"}'::jsonb,
+    'Cambio de kit de arrastre completo + Afinación básica', 'en_diagnostico', 'normal', 'staff-3', 'Miguel "Micky" Torres',
+    '{"fuelLevel":25,"mileage":15200,"damages":[],"accessoriesLeft":["Sin accesorios"],"photos":[],"notes":"La cadena actual tiene eslabones trabados y corona con dientes afilados."}'::jsonb,
+    '[{"id":"item-301","description":"Cadena Transmisión Sellada D.I.D 525 VX3 X-Ring Gold","type":"repuesto","partNumber":"DID-525VX3-120","quantity":1,"unitPrice":2350,"totalPrice":2350,"approvedByClient":true},{"id":"item-302","description":"Mano de obra: Instalación de kit de arrastre y torque con dinamómetro","type":"mano_de_obra","quantity":1,"unitPrice":650,"totalPrice":650,"approvedByClient":true}]'::jsonb,
+    3000, 480, 3480, 1500, '[]'::jsonb, '[]'::jsonb, 1200, FALSE,
+    'Se está verificando holgura de eje de piñón de ataque antes de instalar cadena nueva.', '[]'::jsonb,
+    '[{"key":"brakes","label":"Verificación de frenos","checked":false},{"key":"chain","label":"Alineación láser de cadena","checked":false}]'::jsonb,
+    FALSE, NULL, NULL, NULL, NULL, TRUE
+),
+(
+    'OS-1004', 1004, '2026-10-20T10:00:00Z', '2026-10-21T13:30:00Z', 'cust-4', 'Sofía Montiel Vaca', '+52 55 4433 2211', 'sofia.montiel@icloud.com',
+    'moto-4', '{"brand":"Bajaj","model":"Pulsar NS200 FI","year":2023,"displacement":"199cc","plate":"33P-XY-1","vin":"MD2A24FY3NCD49102","color":"Negro Ébano / Gris Grafito"}'::jsonb,
+    'Servicio de frenos + Cambio de aceite y filtro + Lavado premium', 'listo_entrega', 'normal', 'staff-4', 'Jorge Salgado',
+    '{"fuelLevel":100,"mileage":21300,"damages":[{"zone":"tanque","type":"rayón","severity":"leve","notes":"Micro-rayones por cremallera de chamarra en zona media."}],"accessoriesLeft":["Casco LS2 Rookie","Impermeable en baúl"],"photos":[],"notes":"Requiere entrega puntual para su turno de trabajo."}'::jsonb,
+    '[{"id":"item-401","description":"Mano de obra: Afinación periódica 20,000 km","type":"mano_de_obra","quantity":1,"unitPrice":750,"totalPrice":750,"approvedByClient":true},{"id":"item-402","description":"Aceite Sintético Motul 7100 4T 10W-40 (1.4L)","type":"repuesto","partNumber":"MOT-7100-10W40","quantity":2,"unitPrice":380,"totalPrice":760,"approvedByClient":true,"isDispensed":true},{"id":"item-403","description":"Pastillas Freno Doble-H Sinterizadas EBC","type":"repuesto","partNumber":"EBC-FA209-2HH","quantity":1,"unitPrice":590,"totalPrice":590,"approvedByClient":true,"isDispensed":true}]'::jsonb,
+    2100, 336, 2436, 1000,
+    '[{"id":"pay-4","method":"tarjeta","amount":1000,"date":"2026-10-20T10:15:00Z","invoiceNumber":"ANT-1004"}]'::jsonb,
+    '[{"id":"t-4","mechanicId":"staff-4","mechanicName":"Jorge Salgado","startTime":"2026-10-20T14:00:00Z","endTime":"2026-10-20T16:15:00Z","secondsElapsed":8100,"notes":"Servicio completado. Purga de frenos realizada."}]'::jsonb,
+    8100, FALSE, 'Moto en excelente estado mecánico general.', '[]'::jsonb,
+    '[{"key":"brakes","label":"Verificación de frenos delantero y trasero","checked":true,"verifiedBy":"Jorge Salgado"},{"key":"chain","label":"Tensión y lubricación de cadena","checked":true,"verifiedBy":"Jorge Salgado"},{"key":"tires","label":"Presión de llantas","checked":true,"verifiedBy":"Jorge Salgado"}]'::jsonb,
+    TRUE, '2026-10-21T13:30:00Z', NULL, NULL, NULL, TRUE
+),
+(
+    'OS-1005', 1005, '2026-10-18T10:00:00Z', '2026-10-19T17:00:00Z', 'cust-1', 'Alejandro Morales Rivera', '+52 55 1234 5678', 'alejandro.morales@gmail.com',
+    'moto-1', '{"brand":"Yamaha","model":"MT-07 ABS","year":2024,"displacement":"689cc","plate":"84K-DF-3","vin":"JYARN53E8PA041928","color":"Cyan Storm / Negro Mate"}'::jsonb,
+    'Instalación de sliders protectores y cambio de manetas regulables', 'entregado', 'normal', 'staff-3', 'Miguel "Micky" Torres',
+    '{"fuelLevel":50,"mileage":11800,"damages":[],"accessoriesLeft":[],"photos":[],"notes":""}'::jsonb,
+    '[{"id":"item-501","description":"Mano de obra: Instalación especializada de sliders de motor y basculante","type":"mano_de_obra","quantity":1,"unitPrice":550,"totalPrice":550,"approvedByClient":true}]'::jsonb,
+    550, 88, 638, 638,
+    '[{"id":"pay-501","method":"tarjeta","amount":638,"date":"2026-10-19T17:00:00Z","reference":"TERM-49021","invoiceNumber":"FAC-1005"}]'::jsonb,
+    '[]'::jsonb, 2700, FALSE, NULL, '[]'::jsonb,
+    '[{"key":"torque","label":"Torque de pernos según manual de taller Yamaha","checked":true,"verifiedBy":"Miguel Torres"}]'::jsonb,
+    TRUE, NULL, 'Cliente satisfecho con la instalación. Se le entrega ticket y garantía.',
+    '{"stars":5,"comment":"Excelente atención de Valeria y el mecánico Miguel muy profesional. Mi MT-07 quedó perfecta.","ratedAt":"2026-10-20T11:00:00Z"}'::jsonb,
+    '2026-12-15T00:00:00Z', TRUE
+) ON CONFLICT (id) DO NOTHING;
+
+-- 7. Contratos PROFECO de muestra
+INSERT INTO profeco_contracts (
+    id, contract_number, order_id, date, status, provider_name, provider_representative, provider_rfc,
+    provider_address, provider_phone, provider_email, profeco_registration_number, profeco_registration_date,
+    schedule_attention, customer_name, customer_phone, customer_email, customer_address, customer_rfc,
+    motorcycle_brand, motorcycle_model, motorcycle_year, motorcycle_plate, motorcycle_vin, motorcycle_color,
+    motorcycle_mileage, service_description, agreed_budget, deposit, pending_balance, delivery_date,
+    warranty_days, test_radius_km, penalty_percent, storage_wait_hours, cancellation_days, notes, is_sample
+) VALUES
+(
+    'PFC-2026-001', 'PFC-2026-001', 'OS-2026-101', '2026-10-23', 'firmado',
+    'Luis Horacio Aguilar Pliego (QROMOTOS)', 'Luis Horacio Aguilar Pliego', 'AUPL650426864',
+    'Av. Const. Ote. #17 Col. San Francisquito, C.P. 76058, Qro.', '(442) 224 9069', 'qromotos@gmail.com',
+    '5126-2025', '25 de septiembre de 2025', 'L - V 10:00 am a 18:00 hrs y sábados de 10:00 am a 14:00 hrs',
+    'Juan Pablo Hernández', '+52 442 381 9901', 'jp.hernandez@empresa.mx', 'Calle Pirineos #204, Col. Cimatario, Querétaro, Qro.', 'HEPJ880412-M21',
+    'Yamaha', 'MT-03 ABS', '2023', 'QRO-921-A', 'JYARN61Y8PA019482', 'Azul Racing / Negro', '12450',
+    'Servicio Mayor 12,000 km, sincronización, cambio de bujías, aceite sintético Yamalube 10W-40, purgado de frenos y revisión general.',
+    2850, 1500, 1350, '2026-10-25', 90, 5, 15, 48, 5, 'Cliente deja casco LS2 en resguardo. Presupuesto aprobado y firmado de conformidad.', TRUE
+),
+(
+    'PFC-2026-002', 'PFC-2026-002', 'OS-2026-102', '2026-10-23', 'firmado',
+    'Luis Horacio Aguilar Pliego (QROMOTOS)', 'Luis Horacio Aguilar Pliego', 'AUPL650426864',
+    'Av. Const. Ote. #17 Col. San Francisquito, C.P. 76058, Qro.', '(442) 224 9069', 'qromotos@gmail.com',
+    '5126-2025', '25 de septiembre de 2025', 'L - V 10:00 am a 18:00 hrs y sábados de 10:00 am a 14:00 hrs',
+    'Sofía Valenzuela Méndez', '+52 442 552 1432', 'sofia.valenzuela@gmail.com', 'Av. Corregidora Norte #512, Int. 4B, Querétaro, Qro.', 'VAMS920914-8Z3',
+    'Italika', '250Z Fi', '2022', 'JAL-448-B', '3SC4B62M5N8011293', 'Gris / Grafito', '18200',
+    'Reparación de embrague (discos y separadores), cambio de chicote de clutch y ajuste de cadena.',
+    1980, 1000, 980, '2026-10-24', 90, 5, 15, 48, 5, 'Presupuesto original aceptado. Anticipo recibido en efectivo.', TRUE
+) ON CONFLICT (id) DO NOTHING;
+
+-- 8. Gastos de muestra
+INSERT INTO expenses (id, date, concept, category, amount, payment_method, invoice_number, tax_deductible, registered_by, notes, is_sample) VALUES
+('exp-1', '2026-10-22', 'Renta del local matriz (San Francisquito)', 'renta', 14500, 'transferencia', 'FAC-RENT-1022', TRUE, 'Carlos Mendoza', 'Pago mensual de nave del taller matriz', TRUE),
+('exp-2', '2026-10-23', 'Recibo CFE Luz Eléctrica (Taller y Compresores)', 'servicios_luz_agua', 2840, 'transferencia', 'CFE-88392102', TRUE, 'Carlos Mendoza', NULL, TRUE),
+('exp-3', '2026-10-24', 'Reposición de juego de llaves Torx y dados especiales', 'herramientas', 1750, 'tarjeta', 'TRUP-9281', TRUE, 'Roberto Gómez', 'Herramientas para área de motores', TRUE),
+('exp-4', '2026-10-24', 'Disolvente dieléctrico y desengrasante industrial (Tambor 20L)', 'consumibles_taller', 1100, 'efectivo', NULL, FALSE, 'Valeria Ramos', 'Caja chica', TRUE),
+('exp-5', '2026-10-25', 'Retiro de aceites usados y filtros (Empresa ecológica certificada)', 'mantenimiento_instalaciones', 950, 'transferencia', 'ECO-QRO-441', TRUE, 'Carlos Mendoza', NULL, TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 9. Proveedores de muestra
+INSERT INTO suppliers (id, name, rfc, contact_person, phone, email, category, credit_days, credit_limit, current_balance, is_sample) VALUES
+('prov-1', 'Motopartes Mayoristas del Centro S.A. de C.V.', 'MMC120803K92', 'Eduardo Narváez', '442-192-8811', 'ventas@motopartescentro.com.mx', 'Refacciones multimarca y aceites Motul/Yamalube', 30, 60000, 18500, TRUE),
+('prov-2', 'Distribuidora Oficial Vento Bajío', 'DOV180519L33', 'Mariana Zepeda', '442-551-9920', 'garantias.bajio@ventooficial.mx', 'Garantías oficiales, refacciones originales Vento y motores', 45, 85000, 24300, TRUE),
+('prov-3', 'Llantas y Cámaras de Querétaro', 'LCQ150210P44', 'Héctor Balderas', '442-311-4780', 'pedidos@llantasqro.com', 'Neumáticos Michelin, Pirelli, Timsun y cámaras', 15, 35000, 7200, TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 10. Facturas de proveedores de muestra
+INSERT INTO supplier_invoices (id, supplier_id, supplier_name, invoice_number, date, due_date, total_amount, paid_amount, pending_amount, status, notes, is_sample) VALUES
+('sinv-1', 'prov-1', 'Motopartes Mayoristas del Centro S.A. de C.V.', 'FAC-A-1082', '2026-10-10', '2026-11-09', 18500, 0, 18500, 'pendiente', 'Lote de 30 litros de aceite sintético y filtros varios', TRUE),
+('sinv-2', 'prov-2', 'Distribuidora Oficial Vento Bajío', 'VEN-2026-992', '2026-10-05', '2026-11-19', 24300, 10000, 14300, 'parcial', 'Refacciones para garantías y kit de cilindros Vento Nitrox 250', TRUE),
+('sinv-3', 'prov-3', 'Llantas y Cámaras de Querétaro', 'LL-4910', '2026-10-18', '2026-11-02', 7200, 7200, 0, 'pagada', 'Pagada vía transferencia BBVA', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 11. Nómina de muestra
+INSERT INTO payroll_records (id, staff_id, staff_name, role, period, base_salary, commissions_earned, bonus, deductions, net_pay, status, paid_at, payment_method, is_sample) VALUES
+('pay-1', 'staff-1', 'Carlos Mendoza', 'Director / Administrador', 'Quincena 20 (16 al 31 Octubre 2026)', 12500, 0, 1000, 1250, 12250, 'pagado', '2026-10-31', 'transferencia', TRUE),
+('pay-2', 'staff-2', 'Valeria Ramos', 'Recepción y Mostrador', 'Quincena 20 (16 al 31 Octubre 2026)', 7200, 950, 300, 780, 7670, 'pagado', '2026-10-31', 'transferencia', TRUE),
+('pay-3', 'staff-3', 'Miguel "Micky" Torres', 'Mecánico Maestro', 'Semana 43 (19 al 25 Octubre 2026)', 2750, 1840, 250, 320, 4520, 'pagado', '2026-10-25', 'efectivo', TRUE),
+('pay-4', 'staff-4', 'Jorge Salgado', 'Mecánico', 'Semana 43 (19 al 25 Octubre 2026)', 2600, 1280, 0, 300, 3580, 'pagado', '2026-10-25', 'efectivo', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 12. Cortes de caja de muestra
+INSERT INTO cash_cuts (id, date, opened_at, closed_at, initial_cash, total_cash_sales, total_card_sales, total_transfer_sales, total_cash_expenses, expected_cash_in_drawer, actual_cash_in_drawer, difference, status, notes, closed_by, is_sample) VALUES
+('cut-2026-10-24', '2026-10-24', '2026-10-24T09:00:00Z', '2026-10-24T19:00:00Z', 1500, 5850, 3400, 4200, 1100, 6250, 6250, 0, 'cerrada', 'Corte cuadrado perfecto. Arqueo verificado por Valeria Ramos.', 'Valeria Ramos', TRUE),
+('cut-2026-10-25', '2026-10-25', '2026-10-25T09:00:00Z', NULL, 1500, 3100, 1850, 2500, 0, 4600, 4600, 0, 'abierta', 'Caja del día en operación normal', NULL, TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 13. Ventas de mostrador de muestra
+INSERT INTO counter_sales (id, folio, date, customer_name, customer_phone, items, subtotal, tax, total, payment_method, attended_by, is_sample) VALUES
+('pos-101', 'VTA-2026-081', '2026-10-24T11:20:00Z', 'Rodrigo Nava Díaz', '442-998-1200', '[{"partNumber":"MOT-7100-10W40","description":"Aceite Sintético Motul 7100 10W-40 (1L)","quantity":2,"unitPrice":320,"total":640},{"partNumber":"LUB-C2-CHAIN","description":"Lubricante de Cadena Motul Chain Lube Road C2","quantity":1,"unitPrice":280,"total":280}]'::jsonb, 920, 0, 920, 'efectivo', 'Valeria Ramos', TRUE),
+('pos-102', 'VTA-2026-082', '2026-10-24T16:45:00Z', 'Karla Esquivel', '442-771-3344', '[{"partNumber":"CAS-LS2-STREAM","description":"Casco Integral LS2 Stream II Mate Negro Talla M","quantity":1,"unitPrice":2450,"total":2450}]'::jsonb, 2450, 0, 2450, 'tarjeta', 'Valeria Ramos', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 14. Kardex / Movimientos de almacén de muestra
+INSERT INTO inventory_movements (id, date, item_id, part_number, item_name, type, quantity, previous_stock, new_stock, reference, cost, user_name, is_sample) VALUES
+('mov-1', '2026-10-20T10:00:00Z', 'part-1', 'YAM-LUB-10W40', 'Aceite Yamalube 4T 10W-40 Sintético (1L)', 'entrada_compra', 24, 4, 28, 'FAC-A-1082 Motopartes Mayoristas', 165, 'Roberto Gómez', TRUE),
+('mov-2', '2026-10-23T11:00:00Z', 'part-1', 'YAM-LUB-10W40', 'Aceite Yamalube 4T 10W-40 Sintético (1L)', 'salida_taller', 2, 28, 26, 'OS-2026-101 (MT-03)', NULL, 'Roberto Gómez', TRUE),
+('mov-3', '2026-10-24T11:20:00Z', 'part-2', 'MOT-7100-10W40', 'Aceite Sintético Motul 7100 10W-40 (1L)', 'salida_mostrador', 2, 18, 16, 'VTA-2026-081 Mostrador', NULL, 'Valeria Ramos', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 15. Garantías B2B de muestra
+INSERT INTO brand_warranties (id, brand, external_brand_folio, order_id, client_name, client_phone, motorcycle_model, vin, claim_date, issue_description, evidence_photos, parts_requested, labor_amount_to_recover, parts_amount_to_recover, total_to_recover, payer_responsible, brand_response_status, payment_status, brand_invoice_number, notes, is_sample) VALUES
+('war-vento-01', 'Vento', 'VT-GAR-2026-4491', 'OS-2026-103', 'Daniel Arteaga Solís', '442-881-2940', 'Vento Nitrox 250 T3', '3VTCK8820M9104821', '2026-10-18', 'Fuga de compresión en junta de cabeza y sonido anormal de punterías en frío. Motocicleta con 1,200 km y póliza vigente.', '[]'::jsonb, '[{"description":"Empaque de cabeza de cilindro","partNumber":"VEN-EM-250","status":"recibida"},{"description":"Válvula de admisión","partNumber":"VEN-VAL-IN","status":"solicitada"}]'::jsonb, 850, 1200, 2050, 'marca', 'autorizada', 'facturada', 'FAC-VT-2026-09', 'Vento México autorizó el reclamo. Se esperan refacciones restantes.', TRUE),
+('war-dinamo-02', 'Dinamo', 'DNM-REC-9182', 'OS-2026-104', 'Mateo Cárdenas', '442-390-1122', 'Dinamo Ray 150', '3DN150AB928172634', '2026-10-21', 'Falla en estator de encendido y regulador de voltaje. Batería no carga.', '[]'::jsonb, '[{"description":"Estator bobinado 8 polos","partNumber":"DN-EST-150","status":"solicitada"},{"description":"Regulador / Rectificador 12V","partNumber":"DN-REG-12V","status":"solicitada"}]'::jsonb, 600, 950, 1550, 'marca', 'en_revision', 'pendiente', NULL, 'Evidencias enviadas por portal Dinamo B2B el 21-Oct.', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 16. Quejas de muestra
+INSERT INTO customer_complaints (id, date, customer_id, customer_name, customer_phone, order_id, type, description, status, resolution_notes, resolved_at, is_sample) VALUES
+('cmp-1', '2026-10-22', 'cust-2', 'Sofía Valenzuela Méndez', '+52 442 552 1432', 'OS-2026-102', 'demora', 'Cliente comenta que le urgía la moto para el viernes por la mañana para trasladarse a su trabajo y se entregó por la tarde.', 'resuelta', 'Se le ofreció una cortesía del 15% de descuento en su próxima afinación y lubricación de cadena gratuita. Cliente quedó conforme.', '2026-10-23T12:00:00Z', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- 17. Control de Marcas (Vento, Dinamo, MB, BDS, Veloci, Carabela) de muestra
+INSERT INTO brand_control_records (id, brand, vin_or_chassis, modelo, fecha, facturado, cobrado_pagado, record_data, is_sample) VALUES
+('ven-1', 'vento', '3MUNAFBC7N005694', 'REPTILE 200', '19/10/2026', 'NO', 'NO', '{"id":"ven-1","vin":"3MUNAFBC7N005694","ticket":"2001523545","modelo":"REPTILE 200","fecha":"19/10/2026","armado":false,"activado":true,"cotizacion":"","garantia":"","tienda":"MAVI MOMPANI","ventonet":"SI","facturado":"NO","pagado":"NO","estados":"AUT. PENDIENTE","createdAt":"2026-10-19T10:00:00Z"}'::jsonb, TRUE),
+('ven-2', 'vento', '3MUFDGBC8TF005770', 'YUMA 250', '19/10/2026', 'NO', 'NO', '{"id":"ven-2","vin":"3MUFDGBC8TF005770","ticket":"2001524596","modelo":"YUMA 250","fecha":"19/10/2026","armado":false,"activado":true,"cotizacion":"","garantia":"","tienda":"MAVI MOMPANI","ventonet":"SI","facturado":"NO","pagado":"NO","estados":"CERRADO","createdAt":"2026-10-19T11:30:00Z"}'::jsonb, TRUE),
+('ven-3', 'vento', '3MUNAFBC7VN008725', 'REPTILE 200', '19/10/2026', 'NO', 'NO', '{"id":"ven-3","vin":"3MUNAFBC7VN008725","ticket":"2001524556","modelo":"REPTILE 200","fecha":"19/10/2026","armado":true,"activado":false,"cotizacion":"","garantia":"","tienda":"MAVI CORREGIDORA","ventonet":"NO","facturado":"NO","pagado":"NO","estados":"PAGO APROBADO","createdAt":"2026-10-19T14:15:00Z"}'::jsonb, TRUE),
+('ven-4', 'vento', '3MUCJRCD4V1002355', 'DAKAR 330', '19/10/2026', 'NO', 'NO', '{"id":"ven-4","vin":"3MUCJRCD4V1002355","ticket":"2001524612","modelo":"DAKAR 330","fecha":"19/10/2026","armado":false,"activado":false,"cotizacion":"?","garantia":"?","tienda":"108 QUERETARO","ventonet":"NO","facturado":"NO","pagado":"NO","estados":"CERRADO","createdAt":"2026-10-19T16:00:00Z"}'::jsonb, TRUE),
+('dnm-1', 'dinamo', '3CUM2AHX9VX000181', 'HEAVYMAX', '13/10/2026', 'SI', 'NO', '{"id":"dnm-1","chasis":"3CUM2AHX9VX000181","modelo":"HEAVYMAX","fecha":"13/10/2026","agencia":"AGENCIA QUERÉTARO NORTE","armado":false,"activado":false,"garantia":true,"servicioPrepagado":false,"gestor":"Lic. Morales","facturado":"SI","cantidad":900,"numeroFactura":"FAC-DNM-881","cobrado":"NO","createdAt":"2026-10-13T09:00:00Z"}'::jsonb, TRUE),
+('dnm-2', 'dinamo', '3CUM2AHX7VX00213', 'HEAVYMAX', '13/10/2026', 'SI', 'NO', '{"id":"dnm-2","chasis":"3CUM2AHX7VX00213","modelo":"HEAVYMAX","fecha":"13/10/2026","agencia":"AGENCIA QUERÉTARO CENTRO","armado":false,"activado":false,"garantia":true,"servicioPrepagado":false,"gestor":"Lic. Morales","facturado":"SI","cantidad":900,"numeroFactura":"FAC-DNM-882","cobrado":"NO","createdAt":"2026-10-13T10:30:00Z"}'::jsonb, TRUE),
+('mb-1', 'mb', '3MB2026X991823', 'HORNET 250', '15/10/2026', 'SI', 'NO', '{"id":"mb-1","vin":"3MB2026X991823","fecha":"15/10/2026","modelo":"HORNET 250","tienda":"MB MOTOS QUERÉTARO","armado":true,"activado":true,"garantia":false,"estado":"AUTORIZADO","folioPCobro":"MB-COB-094","facturado":"SI","pagado":"NO","createdAt":"2026-10-15T11:00:00Z"}'::jsonb, TRUE),
+('bds-1', 'bds', '3BDS8827361524', 'CASTORO', '16/10/2026', 'SI', 'NO', '{"id":"bds-1","vin":"3BDS8827361524","modelo":"CASTORO","fecha":"16/10/2026","armado":false,"activado":true,"garantia":true,"facturado":"SI","cantidad":1500,"numeroDeFactura":"125","cobrado":"NO","createdAt":"2026-10-16T12:00:00Z"}'::jsonb, TRUE),
+('vel-1', 'veloci', '3VEL2026A883912', 'RAZZER 250', '18/10/2026', 'SI', 'NO', '{"id":"vel-1","vin":"3VEL2026A883912","fecha":"18/10/2026","armado":true,"activado":true,"garantia":false,"facturado":"SI","cobrado":"NO","modelo":"RAZZER 250","createdAt":"2026-10-18T13:30:00Z"}'::jsonb, TRUE),
+('car-1', 'carabela', '3CAR2026B10294', 'MILESTONE 150', '20/10/2026', 'NO', 'NO', '{"id":"car-1","vin":"3CAR2026B10294","fecha":"20/10/2026","armado":true,"activado":false,"garantia":true,"facturado":"NO","cobrado":"NO","modelo":"MILESTONE 150","createdAt":"2026-10-20T15:00:00Z"}'::jsonb, TRUE)
+ON CONFLICT (id) DO NOTHING;

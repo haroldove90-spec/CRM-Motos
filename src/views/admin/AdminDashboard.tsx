@@ -22,6 +22,11 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  RefreshCw,
+  Copy,
+  Check,
+  Code2,
+  AlertTriangle,
 } from 'lucide-react';
 import { KanbanBoard } from '../../components/KanbanBoard';
 import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal';
@@ -34,6 +39,8 @@ import { ReceivablesPayablesTab } from './ReceivablesPayablesTab';
 import { FormalPayrollTab } from './FormalPayrollTab';
 import { BrandWarrantiesTab } from './BrandWarrantiesTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
+import { getEnvSupabaseConfig } from '../../lib/supabase';
+import fullSupabaseSql from '../../../supabase_schema.sql?raw';
 
 interface AdminDashboardProps {
   activeModule?: string;
@@ -57,9 +64,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     deleteServiceOrder,
     deleteProfecoContract,
     updateSettings,
+    syncFromSupabase,
     testSupabaseConnection,
     clearSupabaseRecords,
     clearAllSampleData,
+    isSampleDataCleared,
   } = useCRM();
 
   const [subTab, setSubTab] = useState<string>(activeModule);
@@ -113,10 +122,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [profecoStatusFilter, setProfecoStatusFilter] = useState('all');
 
   // Supabase state
-  const [sbUrl, setSbUrl] = useState(settings.supabaseUrl || '');
+  const envSupabase = getEnvSupabaseConfig();
+  const [sbUrl, setSbUrl] = useState(settings.supabaseUrl || envSupabase.url || '');
   const [sbKey, setSbKey] = useState(settings.supabaseAnonKey || '');
   const [sbTestResult, setSbTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [sbLoading, setSbLoading] = useState(false);
+  const [sbSyncLoading, setSbSyncLoading] = useState(false);
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState(false);
+  const [showFullSqlModal, setShowFullSqlModal] = useState(false);
+  const [copiedFullSql, setCopiedFullSql] = useState(false);
+  const [confirmDbAction, setConfirmDbAction] = useState<'sample' | 'wipe_all' | null>(null);
+  const [dbActionBusy, setDbActionBusy] = useState(false);
 
   // Modals and detail states
   const [editingStaff, setEditingStaff] = useState<StaffUser | null>(null);
@@ -224,7 +240,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       profecoDefaultTestRadiusKm: Number(profecoTestRadius),
       profecoDefaultCancellationDays: Number(profecoCancelDays),
     });
-    alert('Ajustes del taller y plantilla PROFECO guardados exitosamente.');
+    setSettingsSavedMsg(true);
+    setTimeout(() => setSettingsSavedMsg(false), 3500);
   };
 
   const handleTestSupabase = async () => {
@@ -235,12 +252,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSbLoading(false);
   };
 
-  const handleClearSupabase = async () => {
-    if (window.confirm('¿Confirmas vaciar los registros remotos en Supabase y reiniciar los datos locales?')) {
-      const res = await clearSupabaseRecords();
-      clearAllSampleData();
-      alert(res.message);
+  const handleSyncFromSupabase = async () => {
+    setSbSyncLoading(true);
+    updateSettings({ supabaseUrl: sbUrl, supabaseAnonKey: sbKey });
+    const res = await syncFromSupabase();
+    setSbTestResult(res);
+    setSbSyncLoading(false);
+  };
+
+  const handleConfirmDbAction = async () => {
+    setDbActionBusy(true);
+    try {
+      if (confirmDbAction === 'sample') {
+        await clearAllSampleData();
+        setSbTestResult({
+          success: true,
+          message:
+            'Datos de muestra eliminados del navegador y de Supabase. La preferencia quedó guardada para que no vuelvan a cargarse.',
+        });
+      } else if (confirmDbAction === 'wipe_all') {
+        const res = await clearSupabaseRecords();
+        setSbTestResult(res);
+      }
+    } finally {
+      setDbActionBusy(false);
+      setConfirmDbAction(null);
     }
+  };
+
+  const handleCopyFullSql = async () => {
+    try {
+      await navigator.clipboard.writeText(fullSupabaseSql);
+      setCopiedFullSql(true);
+      setTimeout(() => setCopiedFullSql(false), 2500);
+    } catch {
+      setCopiedFullSql(false);
+    }
+  };
+
+  const handleDownloadFullSql = () => {
+    const blob = new Blob([fullSupabaseSql], { type: 'text/sql;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'supabase_qromotos_schema_con_muestra.sql';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   // Top services analysis
@@ -1138,12 +1197,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <h3 className="font-extrabold text-base text-[#010101]">Configuración Institucional del Taller</h3>
                 <p className="text-xs text-neutral-500">Datos fiscales, tarifas de mano de obra y términos</p>
               </div>
-              <button
-                type="submit"
-                className="px-4 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold rounded-xl transition shadow-xs"
-              >
-                Guardar Ajustes
-              </button>
+              <div className="flex items-center gap-2">
+                {settingsSavedMsg && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-green-700 bg-green-50 border border-green-200 px-3 py-1.5 rounded-xl">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Guardado
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold rounded-xl transition shadow-xs cursor-pointer"
+                >
+                  Guardar Ajustes
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1224,14 +1291,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </form>
 
           {/* Supabase Integration & Database Controls */}
-          <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-4">
-            <div className="border-b pb-3 border-neutral-100 flex items-center gap-2">
-              <Database className="w-5 h-5 text-[#DD040F]" />
+          <div className="bg-white p-6 rounded-2xl border border-neutral-200 shadow-2xs space-y-5">
+            <div className="border-b pb-3 border-neutral-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Database className="w-5 h-5 text-[#DD040F]" />
+                <div>
+                  <h3 className="font-extrabold text-base text-[#010101]">Conexión a Base de Datos Supabase</h3>
+                  <p className="text-xs text-neutral-500">
+                    Sincronización en la nube, script SQL con datos de muestra y control permanente de limpieza.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFullSqlModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                <Code2 className="w-4 h-4 text-[#DD040F]" />
+                <span>Ver / Copiar SQL Completo</span>
+              </button>
+            </div>
+
+            {/* Active Project Summary Card */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-[#F8F9FA] p-4 rounded-xl border border-neutral-200 text-xs">
               <div>
-                <h3 className="font-extrabold text-base text-[#010101]">Conexión a Base de Datos Supabase</h3>
-                <p className="text-xs text-neutral-500">
-                  Configura tu endpoint para persistencia en nube y borrado remoto de tablas cuando lo requieras.
-                </p>
+                <span className="block text-[10px] font-bold uppercase text-neutral-400">Proyecto Configurado</span>
+                <span className="font-bold text-[#010101]">{envSupabase.projectName}</span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold uppercase text-neutral-400">Project ID</span>
+                <span className="font-mono font-bold text-[#010101]">{envSupabase.projectId}</span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold uppercase text-neutral-400">Estado de Muestra</span>
+                <span className="font-bold text-[#010101]">
+                  {isSampleDataCleared
+                    ? 'Muestra eliminada permanentemente (no se recargará)'
+                    : 'Datos de muestra activos'}
+                </span>
               </div>
             </div>
 
@@ -1240,52 +1337,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <label className="block text-xs font-bold text-[#010101] mb-1">SUPABASE_URL</label>
                 <input
                   type="url"
-                  placeholder="https://xyzcompany.supabase.co"
+                  placeholder="https://pjhprgzbehjfxlkrujxm.supabase.co"
                   value={sbUrl}
                   onChange={(e) => setSbUrl(e.target.value)}
                   className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-200 rounded-xl text-xs font-mono text-[#010101]"
                 />
+                <p className="text-[11px] text-neutral-400 mt-1">
+                  Acepta la URL base o con <code className="font-mono">/rest/v1/</code> (se normaliza automáticamente).
+                </p>
               </div>
               <div>
-                <label className="block text-xs font-bold text-[#010101] mb-1">SUPABASE_ANON_KEY</label>
+                <label className="block text-xs font-bold text-[#010101] mb-1">
+                  SUPABASE PUBLISHABLE / ANON KEY
+                </label>
                 <input
                   type="password"
-                  placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                  placeholder={
+                    envSupabase.apiKey
+                      ? 'Configurada automáticamente en el entorno (opcional: sobreescribir)'
+                      : 'sb_publishable_... o eyJhbGci...'
+                  }
                   value={sbKey}
                   onChange={(e) => setSbKey(e.target.value)}
                   className="w-full p-2.5 bg-[#F8F9FA] border border-neutral-200 rounded-xl text-xs font-mono text-[#010101]"
                 />
+                {envSupabase.apiKey && !sbKey && (
+                  <p className="text-[11px] text-green-700 font-semibold mt-1 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Llave Publishable activa desde configuración segura del entorno.
+                  </p>
+                )}
               </div>
             </div>
 
             {sbTestResult && (
               <div
                 className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
-                  sbTestResult.success ? 'bg-neutral-100 border-neutral-400 text-[#010101]' : 'bg-[#DD040F]/10 border-[#DD040F]/40 text-[#DD040F]'
+                  sbTestResult.success
+                    ? 'bg-neutral-100 border-neutral-400 text-[#010101]'
+                    : 'bg-[#DD040F]/10 border-[#DD040F]/40 text-[#DD040F]'
                 }`}
               >
-                {sbTestResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-[#010101]" /> : <AlertCircle className="w-4 h-4 shrink-0 text-[#DD040F]" />}
+                {sbTestResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-green-700" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-[#DD040F]" />
+                )}
                 <span>{sbTestResult.message}</span>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <button
-                type="button"
-                onClick={handleTestSupabase}
-                disabled={sbLoading}
-                className="px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition cursor-pointer"
-              >
-                {sbLoading ? 'Probando...' : 'Probar Conexión Supabase'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTestSupabase}
+                  disabled={sbLoading}
+                  className="px-4 py-2 bg-[#010101] hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  {sbLoading ? 'Probando...' : 'Probar Conexión Supabase'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncFromSupabase}
+                  disabled={sbSyncLoading}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-[#010101] border border-neutral-300 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${sbSyncLoading ? 'animate-spin' : ''}`} />
+                  <span>{sbSyncLoading ? 'Sincronizando...' : 'Sincronizar desde Supabase'}</span>
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={handleClearSupabase}
-                className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-[#DD040F] border border-neutral-300 text-xs font-bold rounded-xl transition cursor-pointer"
-              >
-                Vaciar Registros en Supabase & Local
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDbAction('sample')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Borrar Datos de Muestra</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDbAction('wipe_all')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 hover:bg-[#DD040F] text-[#DD040F] hover:text-white border border-[#DD040F]/40 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Vaciar Todo (Supabase + Local)</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1502,6 +1642,123 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             setViewingProfecoContract(savedContract);
           }}
         />
+      )}
+
+      {/* Modal: Ver / Copiar SQL Completo para Supabase */}
+      {showFullSqlModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/85 backdrop-blur-xs p-4">
+          <div className="w-full max-w-4xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-neutral-300 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-[#010101] text-white">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-[#DD040F]" />
+                <div>
+                  <h3 className="font-bold text-sm">Script SQL Completo para Supabase (17 Tablas + Datos de Muestra)</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    Pega este script en Supabase SQL Editor y ejecútalo una sola vez.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowFullSqlModal(false)}
+                className="p-1 text-neutral-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-neutral-600">
+                Proyecto: <strong className="text-[#010101]">{envSupabase.projectId}</strong> • Incluye bandera{' '}
+                <code className="font-mono bg-neutral-200 px-1.5 py-0.5 rounded">is_sample</code> y{' '}
+                <code className="font-mono bg-neutral-200 px-1.5 py-0.5 rounded">sample_data_cleared</code>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadFullSql}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-neutral-100 text-[#010101] border border-neutral-300 rounded-lg text-xs font-bold transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar .sql</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyFullSql}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-lg text-xs font-bold transition cursor-pointer"
+                >
+                  {copiedFullSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedFullSql ? '¡SQL Copiado!' : 'Copiar SQL'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 bg-[#0d1117]">
+              <pre className="text-[11px] leading-relaxed font-mono text-neutral-200 whitespace-pre">
+                {fullSupabaseSql}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmación: Borrado de Muestra / Vaciado Total */}
+      {confirmDbAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#010101]/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-[#010101] text-white">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#DD040F]" />
+                <h3 className="font-bold text-sm">
+                  {confirmDbAction === 'sample'
+                    ? 'Confirmar Borrado de Datos de Muestra'
+                    : 'Confirmar Vaciado Total (Supabase + Local)'}
+                </h3>
+              </div>
+              <button
+                onClick={() => !dbActionBusy && setConfirmDbAction(null)}
+                className="p-1 text-neutral-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-neutral-700 leading-relaxed">
+              {confirmDbAction === 'sample' ? (
+                <p>
+                  Se borrarán únicamente los datos de muestra (tanto en este navegador como en las tablas de Supabase) y se activará la bandera permanente para que{' '}
+                  <strong className="text-[#010101]">nunca vuelvan a cargarse</strong> al recargar o cambiar de navegador. Tus registros reales se conservarán intactos.
+                </p>
+              ) : (
+                <p>
+                  <strong className="text-[#DD040F]">Atención:</strong> Se vaciarán{' '}
+                  <strong className="text-[#010101]">TODOS los registros</strong> de todas las tablas en Supabase y en el navegador (clientes, motos, órdenes, inventario, finanzas y marcas), manteniendo únicamente el perfil de Administrador Principal. Los datos de muestra no volverán a cargarse.
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  disabled={dbActionBusy}
+                  onClick={() => setConfirmDbAction(null)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={dbActionBusy}
+                  onClick={handleConfirmDbAction}
+                  className="px-4 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  {dbActionBusy
+                    ? 'Ejecutando...'
+                    : confirmDbAction === 'sample'
+                    ? 'Borrar Datos de Muestra'
+                    : 'Vaciar Todo Permanentemente'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -98,39 +98,41 @@ export const AdminInventoryTab: React.FC = () => {
   // SQL Copy feedback
   const [copiedSql, setCopiedSql] = useState(false);
 
-  // SQL Script for Supabase / PostgreSQL
+  // SQL Script for Supabase / PostgreSQL (alineado con supabase_schema.sql)
   const sqlScript = `-- ====================================================================
 -- ESQUEMA DE BASE DE DATOS PARA INVENTARIO Y CATÁLOGO DE REFACCIONES
 -- SISTEMA QROMOTOS CRM - SUPABASE / POSTGRESQL
+-- Proyecto: motoflow@appdesignsoftware.com's Project (pjhprgzbehjfxlkrujxm)
 -- ====================================================================
 
 -- 1. Crear tabla de Inventario
 CREATE TABLE IF NOT EXISTS inventory (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    clave VARCHAR(100) UNIQUE NOT NULL,                  -- Clave / SKU / Código
+    id TEXT PRIMARY KEY,
+    clave VARCHAR(120) UNIQUE NOT NULL,                  -- Clave / SKU / Código
     descripcion TEXT NOT NULL,                           -- Descripción o nombre del repuesto
+    marca VARCHAR(100) DEFAULT 'Universal',              -- Marca de moto o pieza
+    categoria VARCHAR(100) DEFAULT 'General',            -- Categoría
+    modelos_compatibles JSONB DEFAULT '[]'::jsonb,       -- Modelos compatibles
+    precio_costo NUMERIC(12, 2) DEFAULT 0.00,            -- Precio de costo
     precio_unitario NUMERIC(12, 2) NOT NULL DEFAULT 0.00,-- Precio U. de venta
     existencias NUMERIC(10, 2) NOT NULL DEFAULT 0.00,    -- Exis (Stock actual)
-    valor_total NUMERIC(14, 2) GENERATED ALWAYS AS (precio_unitario * existencias) STORED, -- Total calculado
-    departamento VARCHAR(100) DEFAULT 'Refacciones',      -- Departamento
-    categoria VARCHAR(100) DEFAULT 'General',             -- Categoría
-    precio_costo NUMERIC(12, 2) DEFAULT 0.00,             -- Precio de costo (opcional)
-    stock_minimo NUMERIC(10, 2) DEFAULT 5.00,             -- Stock mínimo para alertas
-    ubicacion VARCHAR(100) DEFAULT 'Almacén Principal',   -- Ubicación física en estante
-    marca VARCHAR(100) DEFAULT 'Universal',               -- Marca de moto o pieza
-    unidad VARCHAR(50) DEFAULT 'PZA',                     -- Unidad de medida (PZA, LITRO, etc.)
-    activo BOOLEAN DEFAULT TRUE,
+    valor_total NUMERIC(14, 2) GENERATED ALWAYS AS (precio_unitario * existencias) STORED,
+    stock_minimo NUMERIC(10, 2) DEFAULT 5.00,            -- Stock mínimo para alertas
+    ubicacion VARCHAR(100) DEFAULT 'Almacén Principal',  -- Ubicación física en estante
+    departamento VARCHAR(100) DEFAULT 'Refacciones',     -- Departamento
+    unidad VARCHAR(50) DEFAULT 'PZA',                    -- Unidad de medida (PZA, LITRO, etc.)
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,            -- Bandera de datos de muestra
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 2. Índices de alto rendimiento para búsquedas instantáneas
+-- 2. Índices de alto rendimiento
 CREATE INDEX IF NOT EXISTS idx_inventory_clave ON inventory(clave);
 CREATE INDEX IF NOT EXISTS idx_inventory_categoria ON inventory(categoria);
 CREATE INDEX IF NOT EXISTS idx_inventory_existencias ON inventory(existencias);
 CREATE INDEX IF NOT EXISTS idx_inventory_descripcion ON inventory USING gin(to_tsvector('spanish', descripcion));
 
--- 3. Trigger para actualizar el campo updated_at automáticamente
+-- 3. Trigger para actualizar updated_at automáticamente
 CREATE OR REPLACE FUNCTION update_inventory_timestamp()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -148,10 +150,8 @@ EXECUTE FUNCTION update_inventory_timestamp();
 -- 4. Políticas de Seguridad (Row Level Security) para Supabase
 ALTER TABLE inventory ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Permitir lectura general a usuarios autenticados y anon" 
-ON inventory FOR SELECT USING (true);
-
-CREATE POLICY "Permitir inserción y actualización a usuarios autenticados y anon" 
+DROP POLICY IF EXISTS "allow_all_inventory" ON inventory;
+CREATE POLICY "allow_all_inventory"
 ON inventory FOR ALL USING (true) WITH CHECK (true);`;
 
   // Filtered categories from current inventory

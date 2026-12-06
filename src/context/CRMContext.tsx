@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   UserRole,
   Customer,
@@ -44,6 +44,56 @@ import {
   initialComplaints,
   initialBrandControlData,
 } from '../data/sampleData';
+import {
+  getEnvSupabaseConfig,
+  resolveSupabaseConfig,
+  normalizeSupabaseUrl,
+  supabaseSelect,
+  supabaseUpsert,
+  supabaseDeleteById,
+  supabaseDeleteByIds,
+  supabaseDeleteWhere,
+  testSupabaseEndpoint,
+  SUPABASE_DATA_TABLES,
+} from '../lib/supabase';
+import {
+  settingsToRow,
+  rowToSettings,
+  staffToRow,
+  rowToStaff,
+  customerToRow,
+  rowToCustomer,
+  motorcycleToRow,
+  rowToMotorcycle,
+  inventoryToRow,
+  rowToInventory,
+  orderToRow,
+  rowToOrder,
+  profecoToRow,
+  rowToProfeco,
+  expenseToRow,
+  rowToExpense,
+  supplierToRow,
+  rowToSupplier,
+  supplierInvoiceToRow,
+  rowToSupplierInvoice,
+  payrollToRow,
+  rowToPayroll,
+  cashCutToRow,
+  rowToCashCut,
+  counterSaleToRow,
+  rowToCounterSale,
+  movementToRow,
+  rowToMovement,
+  warrantyToRow,
+  rowToWarranty,
+  complaintToRow,
+  rowToComplaint,
+  brandControlRecordToRow,
+  rowsToBrandControlData,
+} from '../lib/supabaseMappers';
+
+export type SupabaseSyncStatus = 'idle' | 'syncing' | 'connected' | 'needs_schema' | 'error';
 
 interface CRMContextType {
   role: UserRole | null;
@@ -55,11 +105,14 @@ interface CRMContextType {
   staff: StaffUser[];
   settings: WorkshopSettings;
   isSampleDataCleared: boolean;
-  clearAllSampleData: () => void;
-  restoreSampleData: () => void;
+  clearAllSampleData: () => Promise<void>;
+  restoreSampleData: () => Promise<void>;
 
   // Customers & Motorcycles
-  addCustomer: (customer: Omit<Customer, 'id' | 'createdAt' | 'motorcycleIds'>, motorcycle?: Omit<Motorcycle, 'id' | 'customerId'>) => { customer: Customer; motorcycle?: Motorcycle };
+  addCustomer: (
+    customer: Omit<Customer, 'id' | 'createdAt' | 'motorcycleIds'>,
+    motorcycle?: Omit<Motorcycle, 'id' | 'customerId'>
+  ) => { customer: Customer; motorcycle?: Motorcycle };
   updateCustomer: (id: string, updates: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
   addMotorcycle: (customerId: string, motorcycle: Omit<Motorcycle, 'id' | 'customerId'>) => Motorcycle;
@@ -89,7 +142,10 @@ interface CRMContextType {
   deleteInventoryItem: (id: string) => void;
   deleteInventoryItemsBulk: (ids: string[]) => void;
   adjustInventoryStock: (id: string, delta: number) => void;
-  importInventoryBulk: (items: Omit<InventoryItem, 'id'>[], mode?: 'upsert' | 'replace' | 'append') => Promise<{ added: number; updated: number; total: number }>;
+  importInventoryBulk: (
+    items: Omit<InventoryItem, 'id'>[],
+    mode?: 'upsert' | 'replace' | 'append'
+  ) => Promise<{ added: number; updated: number; total: number }>;
   clearInventory: () => void;
 
   // Staff
@@ -153,7 +209,9 @@ interface CRMContextType {
 
   // Settings & Supabase
   updateSettings: (updates: Partial<WorkshopSettings>) => void;
-  testSupabaseConnection: () => Promise<{ success: boolean; message: string }>;
+  supabaseStatus: SupabaseSyncStatus;
+  syncFromSupabase: () => Promise<{ success: boolean; message: string }>;
+  testSupabaseConnection: () => Promise<{ success: boolean; tablesReady?: boolean; message: string }>;
   clearSupabaseRecords: () => Promise<{ success: boolean; message: string }>;
 
   // KPIs
@@ -184,6 +242,66 @@ const STORAGE_KEYS = {
   SAMPLE_CLEARED: 'crm_motos_sample_cleared',
 };
 
+const EMPTY_BRAND_CONTROL: BrandControlData = {
+  vento: [],
+  dinamo: [],
+  mb: [],
+  bds: [],
+  veloci: [],
+  carabela: [],
+};
+
+// Sets de IDs de muestra para limpiar selectivamente sin borrar registros reales del usuario
+const SAMPLE_IDS = {
+  customers: new Set(initialCustomers.map((i) => i.id)),
+  motorcycles: new Set(initialMotorcycles.map((i) => i.id)),
+  orders: new Set(initialOrders.map((i) => i.id)),
+  inventory: new Set(initialInventory.map((i) => i.id)),
+  staff: new Set(initialStaff.map((i) => i.id)),
+  profecoContracts: new Set(initialProfecoContracts.map((i) => i.id)),
+  expenses: new Set(initialExpenses.map((i) => i.id)),
+  suppliers: new Set(initialSuppliers.map((i) => i.id)),
+  supplierInvoices: new Set(initialSupplierInvoices.map((i) => i.id)),
+  payroll: new Set(initialPayroll.map((i) => i.id)),
+  cashCuts: new Set(initialCashCuts.map((i) => i.id)),
+  counterSales: new Set(initialCounterSales.map((i) => i.id)),
+  movements: new Set(initialInventoryMovements.map((i) => i.id)),
+  warranties: new Set(initialBrandWarranties.map((i) => i.id)),
+  complaints: new Set(initialComplaints.map((i) => i.id)),
+  brandControl: {
+    vento: new Set(initialBrandControlData.vento.map((i) => i.id)),
+    dinamo: new Set(initialBrandControlData.dinamo.map((i) => i.id)),
+    mb: new Set(initialBrandControlData.mb.map((i) => i.id)),
+    bds: new Set(initialBrandControlData.bds.map((i) => i.id)),
+    veloci: new Set(initialBrandControlData.veloci.map((i) => i.id)),
+    carabela: new Set(initialBrandControlData.carabela.map((i) => i.id)),
+  },
+};
+
+function safeSetLocalStorage(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn(`LocalStorage quota warning (${key}):`, err);
+  }
+}
+
+function buildDefaultAdminStaff(workshopSettings: WorkshopSettings): StaffUser {
+  return {
+    id: 'admin-1',
+    fullName: 'Administrador Principal',
+    role: 'admin',
+    phone: workshopSettings.phone,
+    email: workshopSettings.email,
+    active: true,
+    commissionPercentage: 0,
+    specialty: 'Administración Taller',
+    jobsCompleted: 0,
+    baseSalary: 12000,
+    payrollFrequency: 'quincenal',
+  };
+}
+
 export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [role, setRoleState] = useState<UserRole | null>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.ROLE);
@@ -194,289 +312,566 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
   });
 
+  const [supabaseStatus, setSupabaseStatus] = useState<SupabaseSyncStatus>('idle');
+
+  const [settings, setSettings] = useState<WorkshopSettings>(() => {
+    const envCfg = getEnvSupabaseConfig();
+    const saved = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as WorkshopSettings;
+        return {
+          ...initialWorkshopSettings,
+          ...parsed,
+          supabaseUrl: normalizeSupabaseUrl(parsed.supabaseUrl || envCfg.url || ''),
+        };
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    return {
+      ...initialWorkshopSettings,
+      supabaseUrl: envCfg.url || '',
+      supabaseAnonKey: '',
+    };
+  });
+
   const [customers, setCustomers] = useState<Customer[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.CUSTOMERS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialCustomers;
   });
 
   const [motorcycles, setMotorcycles] = useState<Motorcycle[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.MOTORCYCLES);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialMotorcycles;
   });
 
   const [orders, setOrders] = useState<ServiceOrder[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.ORDERS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialOrders;
   });
 
   const [inventory, setInventory] = useState<InventoryItem[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.INVENTORY);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialInventory;
   });
 
   const [staff, setStaff] = useState<StaffUser[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.STAFF);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
-    return sampleCleared ? [] : initialStaff;
+    return sampleCleared ? [buildDefaultAdminStaff(initialWorkshopSettings)] : initialStaff;
   });
 
   const [profecoContracts, setProfecoContracts] = useState<ProfecoContract[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.PROFECO_CONTRACTS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialProfecoContracts;
   });
 
-  const [settings, setSettings] = useState<WorkshopSettings>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SETTINGS);
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
-    }
-    return initialWorkshopSettings;
-  });
-
   const [expenses, setExpenses] = useState<Expense[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.EXPENSES);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialExpenses;
   });
 
   const [suppliers, setSuppliers] = useState<Supplier[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.SUPPLIERS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialSuppliers;
   });
 
   const [supplierInvoices, setSupplierInvoices] = useState<SupplierInvoice[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.SUPPLIER_INVOICES);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialSupplierInvoices;
   });
 
   const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.PAYROLL);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialPayroll;
   });
 
   const [cashCuts, setCashCuts] = useState<CashCut[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.CASH_CUTS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialCashCuts;
   });
 
   const [counterSales, setCounterSales] = useState<CounterSale[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.COUNTER_SALES);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialCounterSales;
   });
 
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.MOVEMENTS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialInventoryMovements;
   });
 
   const [brandWarranties, setBrandWarranties] = useState<BrandWarranty[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.WARRANTIES);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialBrandWarranties;
   });
 
   const [complaints, setComplaints] = useState<CustomerComplaint[]>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.COMPLAINTS);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     return sampleCleared ? [] : initialComplaints;
   });
 
   const [brandControlData, setBrandControlData] = useState<BrandControlData>(() => {
+    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
     const saved = localStorage.getItem(STORAGE_KEYS.BRAND_CONTROL);
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error(e); }
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error(e);
+      }
     }
-    const sampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
-    return sampleCleared ? { vento: [], dinamo: [], mb: [], bds: [], veloci: [], carabela: [] } : initialBrandControlData;
+    return sampleCleared ? { ...EMPTY_BRAND_CONTROL } : initialBrandControlData;
   });
 
-  // Save changes to localStorage
+  // Refs para acceder siempre a la configuración más reciente en operaciones asíncronas
+  const settingsRef = useRef(settings);
   useEffect(() => {
-    if (role) localStorage.setItem(STORAGE_KEYS.ROLE, role);
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const sampleClearedRef = useRef(isSampleDataCleared);
+  useEffect(() => {
+    sampleClearedRef.current = isSampleDataCleared;
+  }, [isSampleDataCleared]);
+
+  const getActiveConfig = useCallback(() => {
+    return resolveSupabaseConfig(settingsRef.current.supabaseUrl, settingsRef.current.supabaseAnonKey);
+  }, []);
+
+  const syncUpsertBg = useCallback(
+    (table: string, rows: Record<string, unknown> | Record<string, unknown>[], onConflict?: string) => {
+      const cfg = getActiveConfig();
+      if (!cfg) return;
+      void supabaseUpsert(cfg, table, rows, onConflict);
+    },
+    [getActiveConfig]
+  );
+
+  const syncDeleteByIdBg = useCallback(
+    (table: string, id: string) => {
+      const cfg = getActiveConfig();
+      if (!cfg) return;
+      void supabaseDeleteById(cfg, table, id);
+    },
+    [getActiveConfig]
+  );
+
+  const syncDeleteByIdsBg = useCallback(
+    (table: string, ids: string[]) => {
+      const cfg = getActiveConfig();
+      if (!cfg) return;
+      void supabaseDeleteByIds(cfg, table, ids);
+    },
+    [getActiveConfig]
+  );
+
+  // ============================================================================
+  // SINCRONIZACIÓN E HIDRATACIÓN DESDE SUPABASE
+  // ============================================================================
+  const syncFromSupabase = useCallback(async (): Promise<{ success: boolean; message: string }> => {
+    const cfg = getActiveConfig();
+    if (!cfg) {
+      setSupabaseStatus('idle');
+      return { success: false, message: 'No hay URL o llave de Supabase configuradas.' };
+    }
+
+    setSupabaseStatus('syncing');
+
+    // 1. Consultar workshop_settings primero para verificar esquema y bandera sample_data_cleared
+    const wsRes = await supabaseSelect<Record<string, any>>(cfg, 'workshop_settings', 'select=*&id=eq.default');
+    if (wsRes.error) {
+      if (wsRes.status === 404 || wsRes.error.includes('PGRST205') || wsRes.error.includes('does not exist')) {
+        setSupabaseStatus('needs_schema');
+        return {
+          success: false,
+          message: 'Conexión activa, pero falta ejecutar el script SQL en Supabase para crear las tablas.',
+        };
+      }
+      setSupabaseStatus('error');
+      return { success: false, message: `Error consultando Supabase: ${wsRes.error}` };
+    }
+
+    const localSampleCleared = localStorage.getItem(STORAGE_KEYS.SAMPLE_CLEARED) === 'true';
+    let effectiveSampleCleared = localSampleCleared;
+
+    if (wsRes.data && wsRes.data.length > 0) {
+      const { settings: remoteSettings, sampleDataCleared: remoteSampleCleared } = rowToSettings(
+        wsRes.data[0],
+        settingsRef.current
+      );
+      setSettings(remoteSettings);
+
+      if (remoteSampleCleared) {
+        // Supabase indica que los datos de muestra fueron borrados: bloquear recarga local permanentemente
+        effectiveSampleCleared = true;
+        localStorage.setItem(STORAGE_KEYS.SAMPLE_CLEARED, 'true');
+        setIsSampleDataCleared(true);
+      } else if (localSampleCleared) {
+        // El usuario ya borró la muestra en este navegador: sincronizar el borrado hacia Supabase
+        effectiveSampleCleared = true;
+        await supabaseUpsert(cfg, 'workshop_settings', settingsToRow(remoteSettings, true), 'id');
+        await Promise.all(
+          SUPABASE_DATA_TABLES.map((t) => supabaseDeleteWhere(cfg, t, 'is_sample=eq.true'))
+        );
+      } else {
+        setIsSampleDataCleared(false);
+      }
+    } else if (localSampleCleared) {
+      // No existía registro en workshop_settings aún: persistir la bandera sample_data_cleared = true
+      await supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, true), 'id');
+    }
+
+    // 2. Descargar todas las tablas en paralelo
+    const [
+      staffRes,
+      custRes,
+      motoRes,
+      invRes,
+      ordRes,
+      profRes,
+      expRes,
+      supRes,
+      sinvRes,
+      payRes,
+      cutRes,
+      csaleRes,
+      movRes,
+      warRes,
+      cmpRes,
+      bcRes,
+    ] = await Promise.all([
+      supabaseSelect<Record<string, any>>(cfg, 'staff', 'select=*&order=created_at.asc'),
+      supabaseSelect<Record<string, any>>(cfg, 'customers', 'select=*&order=created_at.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'motorcycles', 'select=*&order=created_at.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'inventory', 'select=*&order=descripcion.asc&limit=5000'),
+      supabaseSelect<Record<string, any>>(cfg, 'service_orders', 'select=*&order=order_number.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'profeco_contracts', 'select=*&order=created_at.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'expenses', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'suppliers', 'select=*&order=name.asc'),
+      supabaseSelect<Record<string, any>>(cfg, 'supplier_invoices', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'payroll_records', 'select=*&order=created_at.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'cash_cuts', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'counter_sales', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'inventory_movements', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'brand_warranties', 'select=*&order=claim_date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'customer_complaints', 'select=*&order=date.desc'),
+      supabaseSelect<Record<string, any>>(cfg, 'brand_control_records', 'select=*&order=created_at.desc'),
+    ]);
+
+    const filterSample = (rows: Record<string, any>[]) =>
+      effectiveSampleCleared ? rows.filter((r) => !r.is_sample) : rows;
+
+    if (staffRes.data) {
+      const mapped = filterSample(staffRes.data).map(rowToStaff);
+      setStaff(mapped.length > 0 ? mapped : [buildDefaultAdminStaff(settingsRef.current)]);
+    }
+    if (custRes.data) setCustomers(filterSample(custRes.data).map(rowToCustomer));
+    if (motoRes.data) setMotorcycles(filterSample(motoRes.data).map(rowToMotorcycle));
+    if (invRes.data) setInventory(filterSample(invRes.data).map(rowToInventory));
+    if (ordRes.data) setOrders(filterSample(ordRes.data).map(rowToOrder));
+    if (profRes.data) setProfecoContracts(filterSample(profRes.data).map(rowToProfeco));
+    if (expRes.data) setExpenses(filterSample(expRes.data).map(rowToExpense));
+    if (supRes.data) setSuppliers(filterSample(supRes.data).map(rowToSupplier));
+    if (sinvRes.data) setSupplierInvoices(filterSample(sinvRes.data).map(rowToSupplierInvoice));
+    if (payRes.data) setPayrollRecords(filterSample(payRes.data).map(rowToPayroll));
+    if (cutRes.data) setCashCuts(filterSample(cutRes.data).map(rowToCashCut));
+    if (csaleRes.data) setCounterSales(filterSample(csaleRes.data).map(rowToCounterSale));
+    if (movRes.data) setInventoryMovements(filterSample(movRes.data).map(rowToMovement));
+    if (warRes.data) setBrandWarranties(filterSample(warRes.data).map(rowToWarranty));
+    if (cmpRes.data) setComplaints(filterSample(cmpRes.data).map(rowToComplaint));
+    if (bcRes.data) setBrandControlData(rowsToBrandControlData(filterSample(bcRes.data)));
+
+    setSupabaseStatus('connected');
+    return {
+      success: true,
+      message: 'Datos sincronizados correctamente desde Supabase.',
+    };
+  }, [getActiveConfig]);
+
+  // Hidratación inicial automática al cargar la app
+  useEffect(() => {
+    void syncFromSupabase();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persistencia local en localStorage
+  useEffect(() => {
+    if (role) safeSetLocalStorage(STORAGE_KEYS.ROLE, role);
     else localStorage.removeItem(STORAGE_KEYS.ROLE);
   }, [role]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
+    safeSetLocalStorage(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
   }, [customers]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.MOTORCYCLES, JSON.stringify(motorcycles));
+    safeSetLocalStorage(STORAGE_KEYS.MOTORCYCLES, JSON.stringify(motorcycles));
   }, [motorcycles]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    safeSetLocalStorage(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
   }, [orders]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(inventory));
+    safeSetLocalStorage(STORAGE_KEYS.INVENTORY, JSON.stringify(inventory));
   }, [inventory]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STAFF, JSON.stringify(staff));
+    safeSetLocalStorage(STORAGE_KEYS.STAFF, JSON.stringify(staff));
   }, [staff]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PROFECO_CONTRACTS, JSON.stringify(profecoContracts));
+    safeSetLocalStorage(STORAGE_KEYS.PROFECO_CONTRACTS, JSON.stringify(profecoContracts));
   }, [profecoContracts]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    safeSetLocalStorage(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   }, [settings]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(expenses));
+    safeSetLocalStorage(STORAGE_KEYS.EXPENSES, JSON.stringify(expenses));
   }, [expenses]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SUPPLIERS, JSON.stringify(suppliers));
+    safeSetLocalStorage(STORAGE_KEYS.SUPPLIERS, JSON.stringify(suppliers));
   }, [suppliers]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SUPPLIER_INVOICES, JSON.stringify(supplierInvoices));
+    safeSetLocalStorage(STORAGE_KEYS.SUPPLIER_INVOICES, JSON.stringify(supplierInvoices));
   }, [supplierInvoices]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PAYROLL, JSON.stringify(payrollRecords));
+    safeSetLocalStorage(STORAGE_KEYS.PAYROLL, JSON.stringify(payrollRecords));
   }, [payrollRecords]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CASH_CUTS, JSON.stringify(cashCuts));
+    safeSetLocalStorage(STORAGE_KEYS.CASH_CUTS, JSON.stringify(cashCuts));
   }, [cashCuts]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.COUNTER_SALES, JSON.stringify(counterSales));
+    safeSetLocalStorage(STORAGE_KEYS.COUNTER_SALES, JSON.stringify(counterSales));
   }, [counterSales]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(inventoryMovements));
+    safeSetLocalStorage(STORAGE_KEYS.MOVEMENTS, JSON.stringify(inventoryMovements));
   }, [inventoryMovements]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.WARRANTIES, JSON.stringify(brandWarranties));
+    safeSetLocalStorage(STORAGE_KEYS.WARRANTIES, JSON.stringify(brandWarranties));
   }, [brandWarranties]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.COMPLAINTS, JSON.stringify(complaints));
+    safeSetLocalStorage(STORAGE_KEYS.COMPLAINTS, JSON.stringify(complaints));
   }, [complaints]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.BRAND_CONTROL, JSON.stringify(brandControlData));
+    safeSetLocalStorage(STORAGE_KEYS.BRAND_CONTROL, JSON.stringify(brandControlData));
   }, [brandControlData]);
 
   const setRole = (newRole: UserRole | null) => {
     setRoleState(newRole);
   };
 
-  const clearAllSampleData = () => {
+  // ============================================================================
+  // BORRADO PERMANENTE DE DATOS DE MUESTRA (NAVEGADOR + SUPABASE)
+  // ============================================================================
+  const clearAllSampleData = async (): Promise<void> => {
+    // 1. Marcar inmediatamente en localStorage para que nunca vuelvan a cargarse los archivos del navegador
     localStorage.setItem(STORAGE_KEYS.SAMPLE_CLEARED, 'true');
     setIsSampleDataCleared(true);
-    setCustomers([]);
-    setMotorcycles([]);
-    setOrders([]);
-    setInventory([]);
-    setProfecoContracts([]);
-    setExpenses([]);
-    setSuppliers([]);
-    setSupplierInvoices([]);
-    setPayrollRecords([]);
-    setCashCuts([]);
-    setCounterSales([]);
-    setInventoryMovements([]);
-    setBrandWarranties([]);
-    setComplaints([]);
-    setBrandControlData({
-      vento: [],
-      dinamo: [],
-      mb: [],
-      bds: [],
-      veloci: [],
-      carabela: [],
-    });
-    // Keep at least one admin staff if empty so the app remains usable
-    setStaff([
-      {
-        id: 'admin-1',
-        fullName: 'Administrador Principal',
-        role: 'admin',
-        phone: settings.phone,
-        email: settings.email,
-        active: true,
-        commissionPercentage: 0,
-        specialty: 'Administración Taller',
-        jobsCompleted: 0,
-        baseSalary: 12000,
-        payrollFrequency: 'quincenal',
-      },
-    ]);
+    sampleClearedRef.current = true;
+
+    // 2. Eliminar únicamente los registros de muestra en estado local (preservando registros reales creados por el usuario)
+    const remainingCustomers = customers.filter((c) => !SAMPLE_IDS.customers.has(c.id));
+    const remainingMotorcycles = motorcycles.filter((m) => !SAMPLE_IDS.motorcycles.has(m.id));
+    const remainingOrders = orders.filter((o) => !SAMPLE_IDS.orders.has(o.id));
+    const remainingInventory = inventory.filter((i) => !SAMPLE_IDS.inventory.has(i.id));
+    const remainingProfeco = profecoContracts.filter((p) => !SAMPLE_IDS.profecoContracts.has(p.id));
+    const remainingExpenses = expenses.filter((e) => !SAMPLE_IDS.expenses.has(e.id));
+    const remainingSuppliers = suppliers.filter((s) => !SAMPLE_IDS.suppliers.has(s.id));
+    const remainingSupplierInvoices = supplierInvoices.filter((si) => !SAMPLE_IDS.supplierInvoices.has(si.id));
+    const remainingPayroll = payrollRecords.filter((p) => !SAMPLE_IDS.payroll.has(p.id));
+    const remainingCashCuts = cashCuts.filter((c) => !SAMPLE_IDS.cashCuts.has(c.id));
+    const remainingCounterSales = counterSales.filter((s) => !SAMPLE_IDS.counterSales.has(s.id));
+    const remainingMovements = inventoryMovements.filter((m) => !SAMPLE_IDS.movements.has(m.id));
+    const remainingWarranties = brandWarranties.filter((w) => !SAMPLE_IDS.warranties.has(w.id));
+    const remainingComplaints = complaints.filter((c) => !SAMPLE_IDS.complaints.has(c.id));
+    const remainingBrandControl: BrandControlData = {
+      vento: brandControlData.vento.filter((r) => !SAMPLE_IDS.brandControl.vento.has(r.id)),
+      dinamo: brandControlData.dinamo.filter((r) => !SAMPLE_IDS.brandControl.dinamo.has(r.id)),
+      mb: brandControlData.mb.filter((r) => !SAMPLE_IDS.brandControl.mb.has(r.id)),
+      bds: brandControlData.bds.filter((r) => !SAMPLE_IDS.brandControl.bds.has(r.id)),
+      veloci: brandControlData.veloci.filter((r) => !SAMPLE_IDS.brandControl.veloci.has(r.id)),
+      carabela: brandControlData.carabela.filter((r) => !SAMPLE_IDS.brandControl.carabela.has(r.id)),
+    };
+
+    const nonSampleStaff = staff.filter((u) => !SAMPLE_IDS.staff.has(u.id));
+    const nextStaff = nonSampleStaff.length > 0 ? nonSampleStaff : [buildDefaultAdminStaff(settingsRef.current)];
+
+    setCustomers(remainingCustomers);
+    setMotorcycles(remainingMotorcycles);
+    setOrders(remainingOrders);
+    setInventory(remainingInventory);
+    setProfecoContracts(remainingProfeco);
+    setExpenses(remainingExpenses);
+    setSuppliers(remainingSuppliers);
+    setSupplierInvoices(remainingSupplierInvoices);
+    setPayrollRecords(remainingPayroll);
+    setCashCuts(remainingCashCuts);
+    setCounterSales(remainingCounterSales);
+    setInventoryMovements(remainingMovements);
+    setBrandWarranties(remainingWarranties);
+    setComplaints(remainingComplaints);
+    setBrandControlData(remainingBrandControl);
+    setStaff(nextStaff);
+
+    // 3. Persistir el borrado en Supabase (is_sample = true) y activar sample_data_cleared = true en workshop_settings
+    const cfg = getActiveConfig();
+    if (cfg) {
+      await Promise.all([
+        supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, true), 'id'),
+        ...SUPABASE_DATA_TABLES.map((table) => supabaseDeleteWhere(cfg, table, 'is_sample=eq.true')),
+      ]);
+
+      // Asegurar al menos un administrador real en staff remoto si quedó vacío
+      if (nonSampleStaff.length === 0) {
+        await supabaseUpsert(cfg, 'staff', staffToRow(nextStaff[0], false), 'id');
+      }
+    }
   };
 
-  const restoreSampleData = () => {
+  const restoreSampleData = async (): Promise<void> => {
     localStorage.removeItem(STORAGE_KEYS.SAMPLE_CLEARED);
     setIsSampleDataCleared(false);
+    sampleClearedRef.current = false;
+
     setCustomers(initialCustomers);
     setMotorcycles(initialMotorcycles);
     setOrders(initialOrders);
     setInventory(initialInventory);
     setStaff(initialStaff);
     setProfecoContracts(initialProfecoContracts);
-    setSettings(initialWorkshopSettings);
     setExpenses(initialExpenses);
     setSuppliers(initialSuppliers);
     setSupplierInvoices(initialSupplierInvoices);
@@ -487,9 +882,41 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBrandWarranties(initialBrandWarranties);
     setComplaints(initialComplaints);
     setBrandControlData(initialBrandControlData);
+
+    const cfg = getActiveConfig();
+    if (cfg) {
+      const bcRows: Record<string, unknown>[] = [];
+      (Object.keys(initialBrandControlData) as BrandControlKey[]).forEach((brand) => {
+        (initialBrandControlData[brand] as any[]).forEach((rec) => {
+          bcRows.push(brandControlRecordToRow(brand, rec, true));
+        });
+      });
+
+      await Promise.all([
+        supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, false), 'id'),
+        supabaseUpsert(cfg, 'staff', initialStaff.map((s) => staffToRow(s, true)), 'id'),
+        supabaseUpsert(cfg, 'customers', initialCustomers.map((c) => customerToRow(c, true)), 'id'),
+        supabaseUpsert(cfg, 'motorcycles', initialMotorcycles.map((m) => motorcycleToRow(m, true)), 'id'),
+        supabaseUpsert(cfg, 'inventory', initialInventory.map((i) => inventoryToRow(i, true)), 'clave'),
+        supabaseUpsert(cfg, 'service_orders', initialOrders.map((o) => orderToRow(o, true)), 'id'),
+        supabaseUpsert(cfg, 'profeco_contracts', initialProfecoContracts.map((p) => profecoToRow(p, true)), 'id'),
+        supabaseUpsert(cfg, 'expenses', initialExpenses.map((e) => expenseToRow(e, true)), 'id'),
+        supabaseUpsert(cfg, 'suppliers', initialSuppliers.map((s) => supplierToRow(s, true)), 'id'),
+        supabaseUpsert(cfg, 'supplier_invoices', initialSupplierInvoices.map((si) => supplierInvoiceToRow(si, true)), 'id'),
+        supabaseUpsert(cfg, 'payroll_records', initialPayroll.map((p) => payrollToRow(p, true)), 'id'),
+        supabaseUpsert(cfg, 'cash_cuts', initialCashCuts.map((c) => cashCutToRow(c, true)), 'id'),
+        supabaseUpsert(cfg, 'counter_sales', initialCounterSales.map((cs) => counterSaleToRow(cs, true)), 'id'),
+        supabaseUpsert(cfg, 'inventory_movements', initialInventoryMovements.map((m) => movementToRow(m, true)), 'id'),
+        supabaseUpsert(cfg, 'brand_warranties', initialBrandWarranties.map((w) => warrantyToRow(w, true)), 'id'),
+        supabaseUpsert(cfg, 'customer_complaints', initialComplaints.map((c) => complaintToRow(c, true)), 'id'),
+        supabaseUpsert(cfg, 'brand_control_records', bcRows, 'id'),
+      ]);
+    }
   };
 
-  // Customers & Motorcycles
+  // ============================================================================
+  // CUSTOMERS & MOTORCYCLES
+  // ============================================================================
   const addCustomer = (
     custData: Omit<Customer, 'id' | 'createdAt' | 'motorcycleIds'>,
     motoData?: Omit<Motorcycle, 'id' | 'customerId'>
@@ -507,6 +934,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       motoIds.push(motoId);
       setMotorcycles((prev) => [createdMoto!, ...prev]);
+      syncUpsertBg('motorcycles', motorcycleToRow(createdMoto, false), 'id');
     }
 
     const newCustomer: Customer = {
@@ -517,16 +945,29 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setCustomers((prev) => [newCustomer, ...prev]);
+    syncUpsertBg('customers', customerToRow(newCustomer, false), 'id');
     return { customer: newCustomer, motorcycle: createdMoto };
   };
 
   const updateCustomer = (id: string, updates: Partial<Customer>) => {
-    setCustomers((prev) => prev.map((c) => (c.id === id ? { ...c, ...updates } : c)));
+    setCustomers((prev) =>
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const updated = { ...c, ...updates };
+        syncUpsertBg('customers', customerToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
   const deleteCustomer = (id: string) => {
     setCustomers((prev) => prev.filter((c) => c.id !== id));
+    const motoIdsToDelete = motorcycles.filter((m) => m.customerId === id).map((m) => m.id);
     setMotorcycles((prev) => prev.filter((m) => m.customerId !== id));
+    syncDeleteByIdBg('customers', id);
+    if (motoIdsToDelete.length > 0) {
+      syncDeleteByIdsBg('motorcycles', motoIdsToDelete);
+    }
   };
 
   const addMotorcycle = (customerId: string, motoData: Omit<Motorcycle, 'id' | 'customerId'>) => {
@@ -536,27 +977,49 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...motoData,
     };
     setMotorcycles((prev) => [newMoto, ...prev]);
+    syncUpsertBg('motorcycles', motorcycleToRow(newMoto, false), 'id');
+
     setCustomers((prev) =>
-      prev.map((c) => (c.id === customerId ? { ...c, motorcycleIds: [...c.motorcycleIds, newMoto.id] } : c))
+      prev.map((c) => {
+        if (c.id !== customerId) return c;
+        const updated = { ...c, motorcycleIds: [...c.motorcycleIds, newMoto.id] };
+        syncUpsertBg('customers', customerToRow(updated, false), 'id');
+        return updated;
+      })
     );
     return newMoto;
   };
 
   const updateMotorcycle = (id: string, updates: Partial<Motorcycle>) => {
-    setMotorcycles((prev) => prev.map((m) => (m.id === id ? { ...m, ...updates } : m)));
+    setMotorcycles((prev) =>
+      prev.map((m) => {
+        if (m.id !== id) return m;
+        const updated = { ...m, ...updates };
+        syncUpsertBg('motorcycles', motorcycleToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
   const deleteMotorcycle = (id: string) => {
     setMotorcycles((prev) => prev.filter((m) => m.id !== id));
+    syncDeleteByIdBg('motorcycles', id);
     setCustomers((prev) =>
-      prev.map((c) => ({
-        ...c,
-        motorcycleIds: c.motorcycleIds.filter((mid) => mid !== id),
-      }))
+      prev.map((c) => {
+        if (!c.motorcycleIds.includes(id)) return c;
+        const updated = {
+          ...c,
+          motorcycleIds: c.motorcycleIds.filter((mid) => mid !== id),
+        };
+        syncUpsertBg('customers', customerToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
-  // Orders
+  // ============================================================================
+  // ORDERS
+  // ============================================================================
   const createServiceOrder = (orderData: Partial<ServiceOrder>): ServiceOrder => {
     const nextNumber = orders.length > 0 ? Math.max(...orders.map((o) => o.orderNumber || 1000)) + 1 : 1001;
     const orderId = `OS-${nextNumber}`;
@@ -615,17 +1078,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setOrders((prev) => [newOrder, ...prev]);
+    syncUpsertBg('service_orders', orderToRow(newOrder, false), 'id');
     return newOrder;
   };
 
   const updateServiceOrder = (orderId: string, updates: Partial<ServiceOrder>) => {
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, ...updates, updatedAt: new Date().toISOString() } : o))
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const updated = { ...o, ...updates, updatedAt: new Date().toISOString() };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
   const deleteServiceOrder = (orderId: string) => {
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    syncDeleteByIdBg('service_orders', orderId);
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
@@ -636,12 +1106,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (status === 'listo_entrega' && !o.readyNotifiedAt) {
           updates.readyNotifiedAt = new Date().toISOString();
         }
-        return { ...o, ...updates };
+        const updated = { ...o, ...updates };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
 
-  const recalculateOrderTotals = (items: ServiceItem[], deposit: number, taxRate: number) => {
+  const recalculateOrderTotals = (items: ServiceItem[], _deposit: number, taxRate: number) => {
     const subtotal = items.reduce((acc, item) => acc + (item.approvedByClient ? item.totalPrice : 0), 0);
     const tax = (subtotal * taxRate) / 100;
     const total = subtotal + tax;
@@ -659,7 +1131,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         const updatedItems = [...o.items, newItem];
         const { subtotal, tax, total } = recalculateOrderTotals(updatedItems, o.deposit, settings.taxPercentage);
-        return {
+        const updated: ServiceOrder = {
           ...o,
           items: updatedItems,
           subtotal,
@@ -667,6 +1139,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           total,
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
@@ -677,7 +1151,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (o.id !== orderId) return o;
         const updatedItems = o.items.filter((i) => i.id !== itemId);
         const { subtotal, tax, total } = recalculateOrderTotals(updatedItems, o.deposit, settings.taxPercentage);
-        return {
+        const updated: ServiceOrder = {
           ...o,
           items: updatedItems,
           subtotal,
@@ -685,6 +1159,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           total,
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
@@ -695,7 +1171,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (o.id !== orderId) return o;
         const updatedItems = o.items.map((i) => (i.id === itemId ? { ...i, approvedByClient: approved } : i));
         const { subtotal, tax, total } = recalculateOrderTotals(updatedItems, o.deposit, settings.taxPercentage);
-        return {
+        const updated: ServiceOrder = {
           ...o,
           items: updatedItems,
           subtotal,
@@ -703,6 +1179,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           total,
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
@@ -714,23 +1192,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const targetItem = targetOrder.items.find((i) => i.id === itemId);
     if (!targetItem) return { success: false, error: 'Pieza no encontrada en la orden' };
 
-    // Find in inventory by partNumber or exact name
     const invItem = inventory.find(
-      (inv) => (targetItem.partNumber && inv.partNumber === targetItem.partNumber) || inv.name.toLowerCase() === targetItem.description.toLowerCase()
+      (inv) =>
+        (targetItem.partNumber && inv.partNumber === targetItem.partNumber) ||
+        inv.name.toLowerCase() === targetItem.description.toLowerCase()
     );
 
     if (!invItem) {
-      // Just mark as dispensed if not strictly in inventory catalog
       setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true } : i)),
-                updatedAt: new Date().toISOString(),
-              }
-            : o
-        )
+        prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const updated: ServiceOrder = {
+            ...o,
+            items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true } : i)),
+            updatedAt: new Date().toISOString(),
+          };
+          syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+          return updated;
+        })
       );
       return { success: true };
     }
@@ -742,22 +1221,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // Decrement inventory stock
     setInventory((prev) =>
-      prev.map((inv) => (inv.id === invItem.id ? { ...inv, stock: inv.stock - targetItem.quantity } : inv))
+      prev.map((inv) => {
+        if (inv.id !== invItem.id) return inv;
+        const updated = { ...inv, stock: inv.stock - targetItem.quantity };
+        syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
+        return updated;
+      })
     );
 
-    // Mark dispensed in order
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true } : i)),
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      )
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const updated: ServiceOrder = {
+          ...o,
+          items: o.items.map((i) => (i.id === itemId ? { ...i, isDispensed: true } : i)),
+          updatedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
     );
 
     return { success: true };
@@ -768,8 +1251,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((o) => {
         if (o.id !== orderId) return o;
         const now = Date.now();
+        let updated: ServiceOrder;
         if (o.isTimerRunning) {
-          // Pause / Stop
           const elapsed = o.timerStartedAt ? Math.floor((now - o.timerStartedAt) / 1000) : 0;
           const newTotal = (o.totalWorkedSeconds || 0) + elapsed;
           const newLog = {
@@ -780,7 +1263,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             endTime: new Date(now).toISOString(),
             secondsElapsed: elapsed,
           };
-          return {
+          updated = {
             ...o,
             isTimerRunning: false,
             timerStartedAt: undefined,
@@ -789,14 +1272,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: new Date().toISOString(),
           };
         } else {
-          // Start timer
-          return {
+          updated = {
             ...o,
             isTimerRunning: true,
             timerStartedAt: now,
             updatedAt: new Date().toISOString(),
           };
         }
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
@@ -810,39 +1294,42 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...paymentData,
         };
         const currentDeposit = o.deposit || 0;
-        return {
+        const updated: ServiceOrder = {
           ...o,
           deposit: currentDeposit + newPayment.amount,
           payments: [...(o.payments || []), newPayment],
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
 
   const updateQualityChecklist = (orderId: string, checklist: QualityCheckItem[], washed: boolean) => {
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              qualityChecklist: checklist,
-              washedAndCleaned: washed,
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      )
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const updated: ServiceOrder = {
+          ...o,
+          qualityChecklist: checklist,
+          washedAndCleaned: washed,
+          updatedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
   const completeOrderCheckout = (orderId: string, signature: string, notes: string) => {
     const nextDate = new Date();
-    nextDate.setMonth(nextDate.getMonth() + 4); // 4 months for next maintenance
+    nextDate.setMonth(nextDate.getMonth() + 4);
 
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
-        return {
+        const updated: ServiceOrder = {
           ...o,
           status: 'entregado',
           checkoutSignature: signature,
@@ -850,60 +1337,84 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           nextServiceReminderDate: nextDate.toISOString(),
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
 
   const submitSatisfactionRating = (orderId: string, stars: number, comment?: string) => {
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              satisfactionRating: {
-                stars,
-                comment,
-                ratedAt: new Date().toISOString(),
-              },
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      )
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const updated: ServiceOrder = {
+          ...o,
+          satisfactionRating: {
+            stars,
+            comment,
+            ratedAt: new Date().toISOString(),
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
-  // Inventory CRUD
+  // ============================================================================
+  // INVENTORY CRUD + BULK IMPORT
+  // ============================================================================
   const addInventoryItem = (item: Omit<InventoryItem, 'id'>) => {
     const newItem: InventoryItem = {
       id: `inv-${Date.now()}`,
       ...item,
     };
     setInventory((prev) => [newItem, ...prev]);
+    syncUpsertBg('inventory', inventoryToRow(newItem, false), 'clave');
   };
 
   const updateInventoryItem = (id: string, updates: Partial<InventoryItem>) => {
-    setInventory((prev) => prev.map((item) => (item.id === id ? { ...item, ...updates } : item)));
+    setInventory((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const updated = { ...item, ...updates };
+        syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
   const deleteInventoryItem = (id: string) => {
     setInventory((prev) => prev.filter((item) => item.id !== id));
+    syncDeleteByIdBg('inventory', id);
   };
 
   const deleteInventoryItemsBulk = (ids: string[]) => {
     if (!ids || ids.length === 0) return;
     const idSet = new Set(ids);
     setInventory((prev) => prev.filter((item) => !idSet.has(item.id)));
+    syncDeleteByIdsBg('inventory', ids);
   };
 
   const adjustInventoryStock = (id: string, delta: number) => {
     setInventory((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, stock: Math.max(0, item.stock + delta) } : item))
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const updated = { ...item, stock: Math.max(0, item.stock + delta) };
+        syncUpsertBg('inventory', inventoryToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
   const clearInventory = () => {
     setInventory([]);
-    localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify([]));
+    safeSetLocalStorage(STORAGE_KEYS.INVENTORY, JSON.stringify([]));
+    const cfg = getActiveConfig();
+    if (cfg) {
+      void supabaseDeleteWhere(cfg, 'inventory', 'id=neq.__none__');
+    }
   };
 
   const importInventoryBulk = async (
@@ -914,6 +1425,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let addedCount = 0;
     let updatedCount = 0;
     let newInventory: InventoryItem[] = [];
+    let itemsToSyncToCloud: InventoryItem[] = [];
 
     if (mode === 'replace') {
       newInventory = items.map((it, idx) => ({
@@ -927,6 +1439,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: new Date().toISOString(),
       }));
       addedCount = newInventory.length;
+      itemsToSyncToCloud = newInventory;
     } else if (mode === 'append') {
       const formatted = items.map((it, idx) => ({
         ...it,
@@ -940,9 +1453,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       newInventory = [...formatted, ...inventory];
       addedCount = formatted.length;
+      itemsToSyncToCloud = formatted;
     } else {
-      // Upsert mode (default & recommended)
-      // Map existing by lowercase partNumber
       const existingMap = new Map<string, InventoryItem>();
       inventory.forEach((item) => {
         if (item.partNumber) {
@@ -998,55 +1510,48 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
 
-      // Construct final list: all updated/existing plus brand new
       const remainingOld = inventory.filter(
         (it) => it.partNumber && !updatedExisting.has(it.partNumber.trim().toUpperCase())
       );
       const updatedList = Array.from(updatedExisting).map((k) => existingMap.get(k)!);
       newInventory = [...newItemsToAdd, ...updatedList, ...remainingOld];
+      itemsToSyncToCloud = [...newItemsToAdd, ...updatedList];
     }
 
-    // Persist to state and localStorage
     setInventory(newInventory);
-    try {
-      localStorage.setItem(STORAGE_KEYS.INVENTORY, JSON.stringify(newInventory));
-    } catch (e) {
-      console.warn('LocalStorage quota limit reached for inventory', e);
-    }
+    safeSetLocalStorage(STORAGE_KEYS.INVENTORY, JSON.stringify(newInventory));
 
-    // Optional Supabase sync if credentials are configured
-    if (settings.supabaseUrl && settings.supabaseAnonKey) {
+    // Sincronizar lotes completos hacia Supabase (en bloques de 250 filas)
+    const cfg = getActiveConfig();
+    if (cfg) {
       try {
-        const supabaseRows = newInventory.slice(0, 500).map((i) => ({
-          clave: i.partNumber,
-          descripcion: i.name,
-          precio_unitario: i.salePrice,
-          existencias: i.stock,
-          departamento: i.department || 'Refacciones',
-          categoria: i.category || 'General',
-          ubicacion: i.location || 'Almacén',
-          updated_at: new Date().toISOString(),
-        }));
-
-        await fetch(`${settings.supabaseUrl.replace(/\/$/, '')}/rest/v1/inventory`, {
-          method: 'POST',
-          headers: {
-            apikey: settings.supabaseAnonKey,
-            Authorization: `Bearer ${settings.supabaseAnonKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates',
-          },
-          body: JSON.stringify(supabaseRows),
+        if (mode === 'replace') {
+          await supabaseDeleteWhere(cfg, 'inventory', 'id=neq.__none__');
+        }
+        // Deduplicar por clave antes de enviar a Supabase para evitar conflicto en el mismo lote
+        const dedupedByClave = new Map<string, InventoryItem>();
+        itemsToSyncToCloud.forEach((item) => {
+          const claveKey = (item.partNumber || item.id).trim().toUpperCase();
+          dedupedByClave.set(claveKey, item);
         });
+        const uniqueRows = Array.from(dedupedByClave.values()).map((i) => inventoryToRow(i, false));
+
+        const chunkSize = 250;
+        for (let i = 0; i < uniqueRows.length; i += chunkSize) {
+          const chunk = uniqueRows.slice(i, i + chunkSize);
+          await supabaseUpsert(cfg, 'inventory', chunk, 'clave');
+        }
       } catch (sbErr) {
-        console.warn('Supabase auto-sync optional inventory attempt:', sbErr);
+        console.warn('Error sincronizando inventario importado a Supabase:', sbErr);
       }
     }
 
     return { added: addedCount, updated: updatedCount, total: newInventory.length };
   };
 
-  // Staff CRUD
+  // ============================================================================
+  // STAFF CRUD
+  // ============================================================================
   const addStaff = (user: Omit<StaffUser, 'id'>) => {
     const newUser: StaffUser = {
       id: `staff-${Date.now()}`,
@@ -1054,29 +1559,51 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...user,
     };
     setStaff((prev) => [...prev, newUser]);
+    syncUpsertBg('staff', staffToRow(newUser, false), 'id');
   };
 
   const updateStaff = (id: string, updates: Partial<StaffUser>) => {
-    setStaff((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
+    setStaff((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const updated = { ...s, ...updates };
+        syncUpsertBg('staff', staffToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
   const deleteStaff = (id: string) => {
     setStaff((prev) => prev.filter((s) => s.id !== id));
+    syncDeleteByIdBg('staff', id);
   };
 
   const updateSettings = (updates: Partial<WorkshopSettings>) => {
-    setSettings((prev) => ({ ...prev, ...updates }));
+    setSettings((prev) => {
+      const normalizedUpdates: Partial<WorkshopSettings> = { ...updates };
+      if (typeof updates.supabaseUrl === 'string') {
+        normalizedUpdates.supabaseUrl = normalizeSupabaseUrl(updates.supabaseUrl);
+      }
+      const nextSettings = { ...prev, ...normalizedUpdates };
+      settingsRef.current = nextSettings;
+      const cfg = resolveSupabaseConfig(nextSettings.supabaseUrl, nextSettings.supabaseAnonKey);
+      if (cfg) {
+        void supabaseUpsert(cfg, 'workshop_settings', settingsToRow(nextSettings, sampleClearedRef.current), 'id');
+      }
+      return nextSettings;
+    });
   };
 
-  // Contratos de Adhesión PROFECO CRUD
+  // ============================================================================
+  // CONTRATOS DE ADHESIÓN PROFECO
+  // ============================================================================
   const addProfecoContract = (
     contractData: Omit<ProfecoContract, 'id' | 'createdAt' | 'updatedAt'>
   ): ProfecoContract => {
     const nextNum = profecoContracts.length + 1;
     const year = new Date().getFullYear();
     const contractNumber =
-      contractData.contractNumber ||
-      `PFC-${year}-${String(nextNum).padStart(3, '0')}`;
+      contractData.contractNumber || `PFC-${year}-${String(nextNum).padStart(3, '0')}`;
     const newContract: ProfecoContract = {
       ...contractData,
       id: `PFC-${Date.now()}`,
@@ -1085,28 +1612,29 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: new Date().toISOString(),
     };
     setProfecoContracts((prev) => [newContract, ...prev]);
+    syncUpsertBg('profeco_contracts', profecoToRow(newContract, false), 'id');
     return newContract;
   };
 
   const updateProfecoContract = (id: string, updates: Partial<ProfecoContract>) => {
     setProfecoContracts((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              ...updates,
-              updatedAt: new Date().toISOString(),
-            }
-          : c
-      )
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const updated = { ...c, ...updates, updatedAt: new Date().toISOString() };
+        syncUpsertBg('profeco_contracts', profecoToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
   const deleteProfecoContract = (id: string) => {
     setProfecoContracts((prev) => prev.filter((c) => c.id !== id));
+    syncDeleteByIdBg('profeco_contracts', id);
   };
 
-  // Imprevistos y Trabajos adicionales hallados por el mecánico
+  // ============================================================================
+  // IMPREVISTOS Y TRABAJOS ADICIONALES
+  // ============================================================================
   const addFindingToOrder = (
     orderId: string,
     finding: { description: string; estimatedCost: number; reportedBy: string }
@@ -1120,15 +1648,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       approvedByClient: false,
     };
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              additionalFindings: [...(o.additionalFindings || []), newFinding],
-              updatedAt: new Date().toISOString(),
-            }
-          : o
-      )
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        const updated: ServiceOrder = {
+          ...o,
+          additionalFindings: [...(o.additionalFindings || []), newFinding],
+          updatedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
@@ -1142,8 +1671,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           f.id === findingId ? { ...f, approvedByClient: approved } : f
         );
 
-        // Si se aprueba, agregamos automáticamente un concepto al presupuesto de la orden
-        let updatedItems = [...o.items];
+        const updatedItems = [...o.items];
         if (approved && finding) {
           const alreadyAdded = updatedItems.some((item) => item.description.includes(finding.description));
           if (!alreadyAdded) {
@@ -1163,47 +1691,61 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .filter((i) => i.approvedByClient)
           .reduce((sum, i) => sum + i.totalPrice, 0);
 
-        return {
+        const updated: ServiceOrder = {
           ...o,
           additionalFindings: updatedFindings,
           items: updatedItems,
           estimatedTotal: newEstimatedTotal,
           updatedAt: new Date().toISOString(),
         };
+        syncUpsertBg('service_orders', orderToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
 
-  // Finanzas & Gastos
+  // ============================================================================
+  // FINANZAS, GASTOS, PROVEEDORES, NÓMINA, CAJA, POS, KARDEX, GARANTÍAS, QUEJAS
+  // ============================================================================
   const addExpense = (expense: Omit<Expense, 'id'>): Expense => {
     const newExpense: Expense = {
       ...expense,
       id: `exp-${Date.now()}`,
     };
     setExpenses((prev) => [newExpense, ...prev]);
+    syncUpsertBg('expenses', expenseToRow(newExpense, false), 'id');
     return newExpense;
   };
 
   const deleteExpense = (id: string) => {
     setExpenses((prev) => prev.filter((e) => e.id !== id));
+    syncDeleteByIdBg('expenses', id);
   };
 
-  // Proveedores & Cuentas por Pagar
   const addSupplier = (supplier: Omit<Supplier, 'id'>): Supplier => {
     const newSupplier: Supplier = {
       ...supplier,
       id: `prov-${Date.now()}`,
     };
     setSuppliers((prev) => [...prev, newSupplier]);
+    syncUpsertBg('suppliers', supplierToRow(newSupplier, false), 'id');
     return newSupplier;
   };
 
   const updateSupplier = (id: string, updates: Partial<Supplier>) => {
-    setSuppliers((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
+    setSuppliers((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const updated = { ...s, ...updates };
+        syncUpsertBg('suppliers', supplierToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
   const deleteSupplier = (id: string) => {
     setSuppliers((prev) => prev.filter((s) => s.id !== id));
+    syncDeleteByIdBg('suppliers', id);
   };
 
   const addSupplierInvoice = (invoice: Omit<SupplierInvoice, 'id'>): SupplierInvoice => {
@@ -1212,14 +1754,15 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `sinv-${Date.now()}`,
     };
     setSupplierInvoices((prev) => [newInvoice, ...prev]);
+    syncUpsertBg('supplier_invoices', supplierInvoiceToRow(newInvoice, false), 'id');
 
-    // Actualizar saldo de proveedor
     setSuppliers((prev) =>
-      prev.map((s) =>
-        s.id === invoice.supplierId
-          ? { ...s, currentBalance: s.currentBalance + invoice.pendingAmount }
-          : s
-      )
+      prev.map((s) => {
+        if (s.id !== invoice.supplierId) return s;
+        const updated = { ...s, currentBalance: s.currentBalance + invoice.pendingAmount };
+        syncUpsertBg('suppliers', supplierToRow(updated, false), 'id');
+        return updated;
+      })
     );
     return newInvoice;
   };
@@ -1230,42 +1773,50 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (inv.id !== invoiceId) return inv;
         const newPaid = inv.paidAmount + amount;
         const newPending = Math.max(0, inv.totalAmount - newPaid);
-        const newStatus = newPending === 0 ? 'pagada' : 'parcial';
+        const newStatus: SupplierInvoice['status'] = newPending === 0 ? 'pagada' : 'parcial';
 
-        // Actualizar balance del proveedor
         setSuppliers((sPrev) =>
-          sPrev.map((s) =>
-            s.id === inv.supplierId
-              ? { ...s, currentBalance: Math.max(0, s.currentBalance - amount) }
-              : s
-          )
+          sPrev.map((s) => {
+            if (s.id !== inv.supplierId) return s;
+            const updatedSup = { ...s, currentBalance: Math.max(0, s.currentBalance - amount) };
+            syncUpsertBg('suppliers', supplierToRow(updatedSup, false), 'id');
+            return updatedSup;
+          })
         );
 
-        return {
+        const updatedInv: SupplierInvoice = {
           ...inv,
           paidAmount: newPaid,
           pendingAmount: newPending,
           status: newStatus,
         };
+        syncUpsertBg('supplier_invoices', supplierInvoiceToRow(updatedInv, false), 'id');
+        return updatedInv;
       })
     );
   };
 
-  // Nómina Formal para Contadora
   const addPayrollRecord = (record: Omit<PayrollRecord, 'id'>): PayrollRecord => {
     const newRecord: PayrollRecord = {
       ...record,
       id: `pay-${Date.now()}`,
     };
     setPayrollRecords((prev) => [newRecord, ...prev]);
+    syncUpsertBg('payroll_records', payrollToRow(newRecord, false), 'id');
     return newRecord;
   };
 
   const updatePayrollRecord = (id: string, updates: Partial<PayrollRecord>) => {
-    setPayrollRecords((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
+    setPayrollRecords((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const updated = { ...p, ...updates };
+        syncUpsertBg('payroll_records', payrollToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
-  // Corte Diario de Caja (Arqueo)
   const openCashCut = (initialCash: number, date?: string): CashCut => {
     const today = date || new Date().toISOString().split('T')[0];
     const newCut: CashCut = {
@@ -1283,6 +1834,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'abierta',
     };
     setCashCuts((prev) => [newCut, ...prev]);
+    syncUpsertBg('cash_cuts', cashCutToRow(newCut, false), 'id');
     return newCut;
   };
 
@@ -1292,7 +1844,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (c.id !== id) return c;
         const expected = c.initialCash + c.totalCashSales - c.totalCashExpenses;
         const diff = actualCash - expected;
-        return {
+        const updated: CashCut = {
           ...c,
           closedAt: new Date().toISOString(),
           actualCashInDrawer: actualCash,
@@ -1301,11 +1853,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           closedBy,
           notes: notes || c.notes,
         };
+        syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+        return updated;
       })
     );
   };
 
-  // Ventas de Mostrador
+  const recordInventoryMovement = (movement: Omit<InventoryMovement, 'id' | 'date'>) => {
+    const newMov: InventoryMovement = {
+      ...movement,
+      id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      date: new Date().toISOString(),
+    };
+    setInventoryMovements((prev) => [newMov, ...prev]);
+    syncUpsertBg('inventory_movements', movementToRow(newMov, false), 'id');
+  };
+
   const createCounterSale = (saleData: Omit<CounterSale, 'id' | 'folio'>): CounterSale => {
     const folioNum = counterSales.length + 101;
     const year = new Date().getFullYear();
@@ -1317,8 +1880,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setCounterSales((prev) => [newSale, ...prev]);
+    syncUpsertBg('counter_sales', counterSaleToRow(newSale, false), 'id');
 
-    // Descontar inventario y registrar movimientos en kardex
     saleData.items.forEach((item) => {
       if (item.inventoryItemId) {
         adjustInventoryStock(item.inventoryItemId, -item.quantity);
@@ -1337,61 +1900,63 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
-    // Sumar a la caja abierta si es en efectivo
     if (saleData.paymentMethod === 'efectivo') {
       setCashCuts((prev) =>
-        prev.map((c) =>
-          c.status === 'abierta'
-            ? {
-                ...c,
-                totalCashSales: c.totalCashSales + saleData.total,
-                expectedCashInDrawer: c.expectedCashInDrawer + saleData.total,
-              }
-            : c
-        )
+        prev.map((c) => {
+          if (c.status !== 'abierta') return c;
+          const updated = {
+            ...c,
+            totalCashSales: c.totalCashSales + saleData.total,
+            expectedCashInDrawer: c.expectedCashInDrawer + saleData.total,
+          };
+          syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+          return updated;
+        })
       );
     } else if (saleData.paymentMethod === 'tarjeta') {
       setCashCuts((prev) =>
-        prev.map((c) =>
-          c.status === 'abierta' ? { ...c, totalCardSales: c.totalCardSales + saleData.total } : c
-        )
+        prev.map((c) => {
+          if (c.status !== 'abierta') return c;
+          const updated = { ...c, totalCardSales: c.totalCardSales + saleData.total };
+          syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+          return updated;
+        })
       );
     } else if (saleData.paymentMethod === 'transferencia') {
       setCashCuts((prev) =>
-        prev.map((c) =>
-          c.status === 'abierta' ? { ...c, totalTransferSales: c.totalTransferSales + saleData.total } : c
-        )
+        prev.map((c) => {
+          if (c.status !== 'abierta') return c;
+          const updated = { ...c, totalTransferSales: c.totalTransferSales + saleData.total };
+          syncUpsertBg('cash_cuts', cashCutToRow(updated, false), 'id');
+          return updated;
+        })
       );
     }
 
     return newSale;
   };
 
-  // Kardex
-  const recordInventoryMovement = (movement: Omit<InventoryMovement, 'id' | 'date'>) => {
-    const newMov: InventoryMovement = {
-      ...movement,
-      id: `mov-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      date: new Date().toISOString(),
-    };
-    setInventoryMovements((prev) => [newMov, ...prev]);
-  };
-
-  // Marcas y Garantías Oficiales
   const addBrandWarranty = (warranty: Omit<BrandWarranty, 'id'>): BrandWarranty => {
     const newWarranty: BrandWarranty = {
       ...warranty,
       id: `war-${Date.now()}`,
     };
     setBrandWarranties((prev) => [newWarranty, ...prev]);
+    syncUpsertBg('brand_warranties', warrantyToRow(newWarranty, false), 'id');
     return newWarranty;
   };
 
   const updateBrandWarranty = (id: string, updates: Partial<BrandWarranty>) => {
-    setBrandWarranties((prev) => prev.map((w) => (w.id === id ? { ...w, ...updates } : w)));
+    setBrandWarranties((prev) =>
+      prev.map((w) => {
+        if (w.id !== id) return w;
+        const updated = { ...w, ...updates };
+        syncUpsertBg('brand_warranties', warrantyToRow(updated, false), 'id');
+        return updated;
+      })
+    );
   };
 
-  // Quejas & Satisfacción
   const addComplaint = (complaint: Omit<CustomerComplaint, 'id' | 'date'>): CustomerComplaint => {
     const newCmp: CustomerComplaint = {
       ...complaint,
@@ -1399,54 +1964,104 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: new Date().toISOString().split('T')[0],
     };
     setComplaints((prev) => [newCmp, ...prev]);
+    syncUpsertBg('customer_complaints', complaintToRow(newCmp, false), 'id');
     return newCmp;
   };
 
   const resolveComplaint = (id: string, resolutionNotes: string) => {
     setComplaints((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              status: 'resuelta',
-              resolutionNotes,
-              resolvedAt: new Date().toISOString(),
-            }
-          : c
-      )
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const updated: CustomerComplaint = {
+          ...c,
+          status: 'resuelta',
+          resolutionNotes,
+          resolvedAt: new Date().toISOString(),
+        };
+        syncUpsertBg('customer_complaints', complaintToRow(updated, false), 'id');
+        return updated;
+      })
     );
   };
 
-  // Supabase Integration & Cleaning
-  const testSupabaseConnection = async (): Promise<{ success: boolean; message: string }> => {
-    if (!settings.supabaseUrl || !settings.supabaseAnonKey) {
-      return { success: false, message: 'Falta configurar la URL o la Anon Key de Supabase en Ajustes.' };
+  // ============================================================================
+  // SUPABASE CONNECTION TEST & FULL WIPE
+  // ============================================================================
+  const testSupabaseConnection = async (): Promise<{
+    success: boolean;
+    tablesReady?: boolean;
+    message: string;
+  }> => {
+    const cfg = getActiveConfig();
+    if (!cfg) {
+      return {
+        success: false,
+        tablesReady: false,
+        message: 'Falta configurar la URL o la Publishable/Anon Key de Supabase.',
+      };
     }
-    try {
-      const res = await fetch(`${settings.supabaseUrl.replace(/\/$/, '')}/rest/v1/`, {
-        headers: {
-          apikey: settings.supabaseAnonKey,
-          Authorization: `Bearer ${settings.supabaseAnonKey}`,
-        },
-      });
-      if (res.ok || res.status === 404 || res.status === 200) {
-        return { success: true, message: '¡Conexión establecida exitosamente con el endpoint de Supabase!' };
-      }
-      return { success: false, message: `Respuesta del servidor Supabase: ${res.status} ${res.statusText}` };
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { success: false, message: `Error conectando a Supabase: ${msg}` };
+    const res = await testSupabaseEndpoint(cfg);
+    if (res.success && res.tablesReady) {
+      setSupabaseStatus('connected');
+    } else if (res.success && !res.tablesReady) {
+      setSupabaseStatus('needs_schema');
+    } else {
+      setSupabaseStatus('error');
     }
+    return res;
   };
 
   const clearSupabaseRecords = async (): Promise<{ success: boolean; message: string }> => {
-    if (!settings.supabaseUrl || !settings.supabaseAnonKey) {
-      return { success: false, message: 'URL o Key de Supabase no configuradas. Se limpiaron solo los datos locales.' };
-    }
-    try {
+    // 1. Limpiar por completo el navegador y fijar bandera permanente SAMPLE_CLEARED
+    localStorage.setItem(STORAGE_KEYS.SAMPLE_CLEARED, 'true');
+    setIsSampleDataCleared(true);
+    sampleClearedRef.current = true;
+
+    const defaultAdmin = buildDefaultAdminStaff(settingsRef.current);
+    setCustomers([]);
+    setMotorcycles([]);
+    setOrders([]);
+    setInventory([]);
+    setProfecoContracts([]);
+    setExpenses([]);
+    setSuppliers([]);
+    setSupplierInvoices([]);
+    setPayrollRecords([]);
+    setCashCuts([]);
+    setCounterSales([]);
+    setInventoryMovements([]);
+    setBrandWarranties([]);
+    setComplaints([]);
+    setBrandControlData({ ...EMPTY_BRAND_CONTROL });
+    setStaff([defaultAdmin]);
+
+    const cfg = getActiveConfig();
+    if (!cfg) {
       return {
         success: true,
-        message: 'Comando de limpieza enviado a Supabase. Tablas locales y remotas vaciadas.',
+        message: 'Registros locales vaciados permanentemente. (Configura Supabase para limpiar también la nube.)',
+      };
+    }
+
+    try {
+      const results = await Promise.all(
+        SUPABASE_DATA_TABLES.map((table) => supabaseDeleteWhere(cfg, table, 'id=neq.__none__'))
+      );
+      await supabaseUpsert(cfg, 'workshop_settings', settingsToRow(settingsRef.current, true), 'id');
+      await supabaseUpsert(cfg, 'staff', staffToRow(defaultAdmin, false), 'id');
+
+      const failed = results.filter((r) => !r.ok);
+      if (failed.length > 0) {
+        return {
+          success: false,
+          message: `Datos locales vaciados, pero algunas tablas remotas no respondieron (${failed[0].error}). Verifica que ejecutaste el script SQL en Supabase.`,
+        };
+      }
+
+      return {
+        success: true,
+        message:
+          'Todas las tablas en Supabase y en el navegador fueron vaciadas permanentemente. Los datos de muestra no volverán a cargarse.',
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1454,7 +2069,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Módulo Técnico: Control de Marcas (Vento, Dinamo, MB, BDS, Veloci, Carabela)
+  // ============================================================================
+  // CONTROL DE MARCAS (Vento, Dinamo, MB, BDS, Veloci, Carabela)
+  // ============================================================================
   const addBrandControlRecord = (brand: BrandControlKey, record: any) => {
     const newRecord = {
       ...record,
@@ -1465,14 +2082,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       [brand]: [newRecord, ...(prev[brand] || [])],
     }));
+    syncUpsertBg('brand_control_records', brandControlRecordToRow(brand, newRecord, false), 'id');
   };
 
   const updateBrandControlRecord = (brand: BrandControlKey, id: string, updates: any) => {
     setBrandControlData((prev) => ({
       ...prev,
-      [brand]: (prev[brand] || []).map((item: any) =>
-        item.id === id ? { ...item, ...updates } : item
-      ),
+      [brand]: (prev[brand] || []).map((item: any) => {
+        if (item.id !== id) return item;
+        const updated = { ...item, ...updates };
+        syncUpsertBg('brand_control_records', brandControlRecordToRow(brand, updated, false), 'id');
+        return updated;
+      }),
     }));
   };
 
@@ -1481,15 +2102,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       [brand]: (prev[brand] || []).filter((item: any) => item.id !== id),
     }));
+    syncDeleteByIdBg('brand_control_records', id);
   };
 
-  // Computed KPIs
+  // ============================================================================
+  // COMPUTED KPIS
+  // ============================================================================
   const kpis: KPIData = React.useMemo(() => {
-    const activeRepairs = orders.filter((o) => ['en_diagnostico', 'esperando_aprobacion', 'en_reparacion', 'esperando_refaccion', 'pruebas_calidad'].includes(o.status)).length;
+    const activeRepairs = orders.filter((o) =>
+      ['en_diagnostico', 'esperando_aprobacion', 'en_reparacion', 'esperando_refaccion', 'pruebas_calidad'].includes(
+        o.status
+      )
+    ).length;
     const pendingServices = orders.filter((o) => o.status === 'pendiente').length;
     const deliveredThisMonth = orders.filter((o) => o.status === 'entregado').length;
 
-    // Today revenue
     const todayStr = new Date().toISOString().split('T')[0];
     let todayRevenue = 0;
     let monthRevenue = 0;
@@ -1504,7 +2131,6 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     });
 
-    // Sumar ventas de mostrador
     counterSales.forEach((s) => {
       const sDate = s.date.split('T')[0];
       if (sDate === todayStr) {
@@ -1605,6 +2231,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateBrandControlRecord,
         deleteBrandControlRecord,
         updateSettings,
+        supabaseStatus,
+        syncFromSupabase,
         testSupabaseConnection,
         clearSupabaseRecords,
         kpis,
