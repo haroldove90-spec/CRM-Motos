@@ -211,6 +211,22 @@ export interface Motorcycle {
   lastServiceDate?: string;
 }
 
+export interface CustomerVisitRecord {
+  id: string;
+  branch: string; // e.g., 'LA LUZ', 'CONSTITUYENTES'
+  customerName: string;
+  phone: string;
+  brand: string;
+  model: string;
+  kms: string;
+  visitDate: string;
+  folio: string;
+  notes?: string;
+  customerId?: string;
+  motorcycleId?: string;
+  createdAt: string;
+}
+
 export interface InventoryItem {
   id: string;
   partNumber: string; // Clave / SKU

@@ -66,6 +66,7 @@ export const getNavItemsForRole = (role: UserRole): NavItem[] => {
         { id: 'payroll', label: 'Nómina Formal e IMSS', icon: Building2 },
         { id: 'warranties', label: 'Marcas & Garantías B2B', icon: Tag },
         { id: 'kanban', label: 'Tablero OS', icon: KanbanSquare },
+        { id: 'customers', label: 'Clientes CRM & Excel', icon: Users },
         { id: 'staff', label: 'Personal & Usuarios', icon: Users },
         { id: 'profeco', label: 'Contratos PROFECO', icon: ShieldCheck },
         { id: 'complaints', label: 'Quejas & CRM', icon: HeartHandshake },

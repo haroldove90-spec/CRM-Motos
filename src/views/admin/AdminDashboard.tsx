@@ -44,6 +44,7 @@ import { FormalPayrollTab } from './FormalPayrollTab';
 import { BrandWarrantiesTab } from './BrandWarrantiesTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
 import { ComplaintsAndCampaignsTab } from '../client/ComplaintsAndCampaignsTab';
+import { CustomerCRMAndVisitsModule } from '../../components/CustomerCRMAndVisitsModule';
 import { getEnvSupabaseConfig } from '../../lib/supabase';
 import {
   getOrderBalance,
@@ -1903,6 +1904,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* SUBTAB: QUEJAS & CRM */}
       {subTab === 'complaints' && <ComplaintsAndCampaignsTab mode="complaints" isStaffView={true} />}
+
+      {/* SUBTAB: CLIENTES CRM & BASE EXCEL */}
+      {subTab === 'customers' && <CustomerCRMAndVisitsModule isAdminView={true} />}
 
       {/* Modal Ver Integrante */}
       {viewingStaff && (

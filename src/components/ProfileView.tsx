@@ -21,6 +21,7 @@ import {
   Check,
   Save,
   AlertCircle,
+  FileDown,
 } from 'lucide-react';
 
 export const ProfileView: React.FC = () => {
@@ -193,11 +194,21 @@ export const ProfileView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 bg-[#141414] border border-neutral-800 px-3.5 py-2 rounded-xl text-xs">
-            <ShieldCheck className="w-4 h-4 text-[#DD040F]" />
-            <span className="text-[#AAA8A9]">
-              Mi Perfil Personal
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="/Manual_Usuario_QROMOTOS.pdf"
+              download="Manual_Usuario_QROMOTOS.pdf"
+              className="inline-flex items-center gap-2 bg-[#DD040F] hover:bg-[#b5030c] text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-md shadow-[#DD040F]/30 transition"
+            >
+              <FileDown className="w-4 h-4 shrink-0" />
+              <span>Manual de Usuario (PDF)</span>
+            </a>
+            <div className="flex items-center gap-2 bg-[#141414] border border-neutral-800 px-3.5 py-2 rounded-xl text-xs">
+              <ShieldCheck className="w-4 h-4 text-[#DD040F]" />
+              <span className="text-[#AAA8A9]">
+                Mi Perfil Personal
+              </span>
+            </div>
           </div>
         </div>
       </div>

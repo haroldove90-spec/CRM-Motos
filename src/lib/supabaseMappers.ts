@@ -18,6 +18,7 @@ import {
   BrandControlData,
   BrandControlKey,
   AppNotification,
+  CustomerVisitRecord,
 } from '../types/crm';
 
 // ============================================================================
@@ -851,4 +852,45 @@ export function rowToNotification(r: Record<string, any>): AppNotification {
     createdAt: r.created_at || new Date().toISOString(),
   };
 }
+
+export function customerVisitToRow(
+  v: CustomerVisitRecord,
+  isSample = false
+): Record<string, unknown> {
+  return {
+    id: v.id,
+    branch: (v.branch || 'LA LUZ').trim().toUpperCase(),
+    customer_name: (v.customerName || '').trim(),
+    phone: (v.phone || '').trim(),
+    brand: (v.brand || '').trim(),
+    model: (v.model || '').trim(),
+    kms: (v.kms || '').trim(),
+    visit_date: (v.visitDate || '').trim(),
+    folio: (v.folio || '').trim(),
+    notes: (v.notes || '').trim(),
+    customer_id: v.customerId || null,
+    motorcycle_id: v.motorcycleId || null,
+    is_sample: isSample,
+    created_at: v.createdAt || new Date().toISOString(),
+  };
+}
+
+export function rowToCustomerVisit(r: Record<string, any>): CustomerVisitRecord {
+  return {
+    id: String(r.id),
+    branch: (r.branch || 'LA LUZ').toString().trim().toUpperCase(),
+    customerName: (r.customer_name || '').toString(),
+    phone: (r.phone || '').toString(),
+    brand: (r.brand || '').toString(),
+    model: (r.model || '').toString(),
+    kms: (r.kms || '').toString(),
+    visitDate: (r.visit_date || '').toString(),
+    folio: (r.folio || '').toString(),
+    notes: r.notes ? String(r.notes) : undefined,
+    customerId: r.customer_id || undefined,
+    motorcycleId: r.motorcycle_id || undefined,
+    createdAt: r.created_at || new Date().toISOString(),
+  };
+}
+
 

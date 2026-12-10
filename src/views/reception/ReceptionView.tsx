@@ -7,11 +7,11 @@ import { HojaDeServicioPDFModal } from '../../components/HojaDeServicioPDFModal'
 import { EditOrderModal } from '../../components/EditOrderModal';
 import { ProfecoContractPDFModal } from '../../components/ProfecoContractPDFModal';
 import { ProfecoContractFormModal } from '../../components/ProfecoContractFormModal';
-import { ServiceOrder, Customer, Motorcycle, ProfecoContract } from '../../types/crm';
+import { CustomerCRMAndVisitsModule } from '../../components/CustomerCRMAndVisitsModule';
+import { ServiceOrder, Motorcycle, ProfecoContract } from '../../types/crm';
 import {
   Plus,
   Search,
-  Mail,
   Receipt,
   MessageCircle,
   FileText,
@@ -51,9 +51,6 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
     motorcycles,
     orders,
     profecoContracts,
-    addCustomer,
-    updateCustomer,
-    deleteCustomer,
     updateMotorcycle,
     deleteMotorcycle,
     deleteServiceOrder,
@@ -95,7 +92,7 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
 
   // Inline Delete Confirmation Modal
   const [confirmDelete, setConfirmDelete] = useState<{
-    type: 'profeco' | 'order' | 'customer' | 'motorcycle';
+    type: 'profeco' | 'order' | 'motorcycle';
     id: string;
     label: string;
   } | null>(null);
@@ -103,15 +100,6 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
   // Search & Filter in Historial
   const [historySearch, setHistorySearch] = useState('');
   const [historyStatusFilter, setHistoryStatusFilter] = useState('all');
-
-  // Customer search & add modal
-  const [clientSearch, setClientSearch] = useState('');
-  const [showAddCustomer, setShowAddCustomer] = useState(false);
-  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [newCustName, setNewCustName] = useState('');
-  const [newCustPhone, setNewCustPhone] = useState('');
-  const [newCustEmail, setNewCustEmail] = useState('');
-  const [newCustAddress, setNewCustAddress] = useState('');
 
   // Motorcycle Edit modal
   const [editingMotorcycle, setEditingMotorcycle] = useState<Motorcycle | null>(null);
@@ -158,44 +146,6 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
     setConfirmDelete({ type: 'profeco', id, label: `el Contrato PROFECO ${folio}` });
   };
 
-  const filteredCustomers = customers.filter(
-    (c) =>
-      c.fullName.toLowerCase().includes(clientSearch.toLowerCase()) ||
-      c.phone.includes(clientSearch)
-  );
-
-  const handleCreateCustomer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCustName || !newCustPhone) return;
-    addCustomer({
-      fullName: newCustName,
-      phone: newCustPhone,
-      whatsapp: newCustPhone,
-      email: newCustEmail,
-      address: newCustAddress,
-    });
-    showToast(`Cliente ${newCustName} registrado.`, 'success');
-    setNewCustName('');
-    setNewCustPhone('');
-    setNewCustEmail('');
-    setNewCustAddress('');
-    setShowAddCustomer(false);
-  };
-
-  const handleUpdateCustomer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingCustomer) return;
-    updateCustomer(editingCustomer.id, {
-      fullName: newCustName,
-      phone: newCustPhone,
-      whatsapp: newCustPhone,
-      email: newCustEmail,
-      address: newCustAddress,
-    });
-    showToast('Datos del cliente actualizados.', 'success');
-    setEditingCustomer(null);
-  };
-
   const handleUpdateMotorcycle = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingMotorcycle) return;
@@ -215,10 +165,6 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
     setConfirmDelete({ type: 'order', id: orderId, label: `la orden de servicio ${folio}` });
   };
 
-  const handleDeleteCustomer = (customerId: string, name: string) => {
-    setConfirmDelete({ type: 'customer', id: customerId, label: `al cliente ${name} y sus motocicletas vinculadas` });
-  };
-
   const handleDeleteMotorcycle = (motoId: string, model: string, plate: string) => {
     setConfirmDelete({ type: 'motorcycle', id: motoId, label: `la motocicleta ${model} (${plate})` });
   };
@@ -227,7 +173,6 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
     if (!confirmDelete) return;
     if (confirmDelete.type === 'profeco') deleteProfecoContract(confirmDelete.id);
     else if (confirmDelete.type === 'order') deleteServiceOrder(confirmDelete.id);
-    else if (confirmDelete.type === 'customer') deleteCustomer(confirmDelete.id);
     else if (confirmDelete.type === 'motorcycle') deleteMotorcycle(confirmDelete.id);
     showToast(`Se eliminó ${confirmDelete.label}.`, 'info');
     setConfirmDelete(null);
@@ -703,213 +648,15 @@ export const ReceptionView: React.FC<ReceptionViewProps> = ({
         <KanbanBoard onSelectOrder={(order) => setSelectedOrder(order)} />
       )}
 
-      {/* SUBTAB 4: CUSTOMERS CRM (CON VER, EDITAR, BORRAR) */}
+      {/* SUBTAB 4: CUSTOMERS CRM & BASE EXCEL POR SUCURSAL */}
       {subTab === 'customers' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <input
-                type="text"
-                placeholder="Buscar cliente por nombre o teléfono..."
-                value={clientSearch}
-                onChange={(e) => setClientSearch(e.target.value)}
-                className="w-full px-3.5 py-2 pl-9 bg-white border border-neutral-300 rounded-xl text-xs sm:text-sm text-[#010101] placeholder:text-neutral-400 focus:outline-hidden focus:border-[#DD040F]"
-              />
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-2.5" />
-            </div>
-
-            <button
-              onClick={() => {
-                setEditingCustomer(null);
-                setNewCustName('');
-                setNewCustPhone('');
-                setNewCustEmail('');
-                setNewCustAddress('');
-                setShowAddCustomer(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 bg-[#DD040F] hover:bg-[#b5030c] text-white text-xs font-bold rounded-xl transition shadow-xs cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Registrar Cliente</span>
-            </button>
-          </div>
-
-          {/* Add or Edit Customer Form */}
-          {(showAddCustomer || editingCustomer) && (
-            <form onSubmit={editingCustomer ? handleUpdateCustomer : handleCreateCustomer} className="p-5 rounded-2xl bg-white border border-neutral-300 shadow-sm space-y-3">
-              <h3 className="font-extrabold text-sm text-[#010101]">
-                {editingCustomer ? `Editar Cliente: ${editingCustomer.fullName}` : 'Registro Rápido de Cliente'}
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Nombre Completo *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newCustName}
-                    onChange={(e) => setNewCustName(e.target.value)}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">WhatsApp / Teléfono *</label>
-                  <input
-                    type="tel"
-                    required
-                    value={newCustPhone}
-                    onChange={(e) => setNewCustPhone(e.target.value)}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Correo Electrónico</label>
-                  <input
-                    type="email"
-                    value={newCustEmail}
-                    onChange={(e) => setNewCustEmail(e.target.value)}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-500 mb-1">Dirección</label>
-                  <input
-                    type="text"
-                    value={newCustAddress}
-                    onChange={(e) => setNewCustAddress(e.target.value)}
-                    className="w-full p-2 bg-[#F8F9FA] border border-neutral-300 rounded-lg text-xs text-[#010101]"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddCustomer(false);
-                    setEditingCustomer(null);
-                  }}
-                  className="px-3 py-1.5 bg-neutral-100 text-neutral-600 rounded-lg text-xs font-semibold cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#010101] text-white rounded-lg text-xs font-bold cursor-pointer hover:bg-neutral-800"
-                >
-                  {editingCustomer ? 'Guardar Cambios' : 'Guardar Cliente'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Customers Horizontal Table */}
-          <div className="bg-white rounded-2xl border border-neutral-300 shadow-2xs overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#010101] text-white font-bold uppercase tracking-wider text-[11px]">
-                <tr>
-                  <th className="p-3">Cliente</th>
-                  <th className="p-3">Contacto / Dirección</th>
-                  <th className="p-3">Motocicletas</th>
-                  <th className="p-3 text-center">Órdenes</th>
-                  <th className="p-3 text-center w-48">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-200">
-                {filteredCustomers.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="p-8 text-center text-neutral-400">
-                      No se encontraron clientes registrados con ese filtro.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredCustomers.map((c) => {
-                    const custMotos = motorcycles.filter((m) => m.customerId === c.id);
-                    const custOrders = orders.filter((o) => o.customerId === c.id);
-                    return (
-                      <tr key={c.id} className="hover:bg-neutral-50 transition">
-                        <td className="p-3">
-                          <strong className="text-[#010101] block text-xs">{c.fullName}</strong>
-                          <span className="font-mono text-[11px] text-neutral-500">{c.phone}</span>
-                        </td>
-                        <td className="p-3 text-neutral-600">
-                          {c.email && (
-                            <div className="flex items-center gap-1.5">
-                              <Mail className="w-3 h-3 text-neutral-400 shrink-0" />
-                              <span className="truncate max-w-[220px]">{c.email}</span>
-                            </div>
-                          )}
-                          {c.address && (
-                            <p className="text-[11px] text-neutral-400 truncate max-w-[240px]">
-                              {c.address}
-                            </p>
-                          )}
-                          {!c.email && !c.address && <span className="text-neutral-400">—</span>}
-                        </td>
-                        <td className="p-3">
-                          <div className="flex flex-wrap gap-1">
-                            {custMotos.length === 0 ? (
-                              <span className="text-[11px] text-neutral-400">Sin unidades</span>
-                            ) : (
-                              custMotos.map((m) => (
-                                <span
-                                  key={m.id}
-                                  className="px-2 py-0.5 bg-[#010101] text-white rounded text-[10px] font-bold font-mono"
-                                >
-                                  {m.brand} {m.model} ({m.plate})
-                                </span>
-                              ))
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-3 text-center font-mono font-bold text-[#010101]">
-                          {custOrders.length}
-                        </td>
-                        <td className="p-3 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCheckinPreselect({
-                                  customerId: c.id,
-                                  motorcycleId: custMotos[0]?.id,
-                                });
-                                handleTabChange('checkin');
-                              }}
-                              className="px-2.5 py-1 bg-[#DD040F] hover:bg-[#b5030c] text-white rounded-lg text-[11px] font-bold transition cursor-pointer"
-                            >
-                              + Nueva Hoja OS
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingCustomer(c);
-                                setNewCustName(c.fullName);
-                                setNewCustPhone(c.phone);
-                                setNewCustEmail(c.email || '');
-                                setNewCustAddress(c.address || '');
-                              }}
-                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-[#010101] cursor-pointer"
-                              title="Editar cliente"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCustomer(c.id, c.fullName)}
-                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-[#DD040F]/15 text-neutral-500 hover:text-[#DD040F] cursor-pointer"
-                              title="Eliminar cliente"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <CustomerCRMAndVisitsModule
+          isAdminView={false}
+          onStartCheckIn={(customerId, motorcycleId) => {
+            setCheckinPreselect({ customerId, motorcycleId });
+            handleTabChange('checkin');
+          }}
+        />
       )}
 
       {/* SUBTAB 5: MOTORCYCLES (CON EDITAR Y BORRAR) */}

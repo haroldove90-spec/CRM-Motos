@@ -3,7 +3,7 @@
 -- Proyecto: motoflow@appdesignsoftware.com's Project
 -- Project ID: pjhprgzbehjfxlkrujxm
 -- URL: https://pjhprgzbehjfxlkrujxm.supabase.co
--- Incluye: 19 tablas (17 operativas + credenciales cifradas + sesiones),
+-- Incluye: 20 tablas (18 operativas + credenciales cifradas + sesiones),
 --          funciones RPC seguras (pgcrypto bcrypt), índices, triggers, RLS,
 --          cuentas permanentes de Administrador (haroldo90 y admin_1) y
 --          datos de muestra marcados con is_sample = TRUE.
@@ -505,6 +505,26 @@ CREATE TABLE IF NOT EXISTS notifications (
 ALTER TABLE notifications REPLICA IDENTITY FULL;
 
 -- ============================================================================
+-- 19. BASE HISTÓRICA DE CLIENTES Y VISITAS POR SUCURSAL (EXCEL LA LUZ / CONSTITUYENTES)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS customer_visit_records (
+    id TEXT PRIMARY KEY,
+    branch TEXT NOT NULL DEFAULT 'LA LUZ',
+    customer_name TEXT NOT NULL DEFAULT '',
+    phone TEXT DEFAULT '',
+    brand TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    kms TEXT DEFAULT '',
+    visit_date TEXT DEFAULT '',
+    folio TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    customer_id TEXT,
+    motorcycle_id TEXT,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================================
 -- ÍNDICES DE RENDIMIENTO
 -- ============================================================================
 CREATE INDEX IF NOT EXISTS idx_inventory_clave ON inventory(clave);
@@ -516,6 +536,10 @@ CREATE INDEX IF NOT EXISTS idx_brand_control_brand ON brand_control_records(bran
 CREATE INDEX IF NOT EXISTS idx_brand_control_vin ON brand_control_records(vin_or_chassis);
 CREATE INDEX IF NOT EXISTS idx_notifications_role_created ON notifications(target_role, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(target_user_id);
+CREATE INDEX IF NOT EXISTS idx_customer_visits_branch ON customer_visit_records(branch);
+CREATE INDEX IF NOT EXISTS idx_customer_visits_phone ON customer_visit_records(phone);
+CREATE INDEX IF NOT EXISTS idx_customer_visits_folio ON customer_visit_records(folio);
+CREATE INDEX IF NOT EXISTS idx_customer_visits_brand ON customer_visit_records(brand);
 
 -- ============================================================================
 -- TRIGGER AUTOMÁTICO DE UPDATED_AT PARA INVENTARIO
@@ -545,8 +569,8 @@ DO $$
 DECLARE
     tbl TEXT;
     tables TEXT[] := ARRAY[
-        'workshop_settings', 'staff', 'customers', 'motorcycles', 'inventory',
-        'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
+        'workshop_settings', 'staff', 'customers', 'motorcycles', 'customer_visit_records',
+        'inventory', 'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
         'supplier_invoices', 'payroll_records', 'cash_cuts', 'counter_sales',
         'inventory_movements', 'brand_warranties', 'customer_complaints',
         'brand_control_records', 'notifications'
@@ -566,8 +590,8 @@ DO $$
 DECLARE
     tbl TEXT;
     rt_tables TEXT[] := ARRAY[
-        'workshop_settings', 'staff', 'customers', 'motorcycles', 'inventory',
-        'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
+        'workshop_settings', 'staff', 'customers', 'motorcycles', 'customer_visit_records',
+        'inventory', 'service_orders', 'profeco_contracts', 'expenses', 'suppliers',
         'supplier_invoices', 'payroll_records', 'cash_cuts', 'counter_sales',
         'inventory_movements', 'brand_warranties', 'customer_complaints',
         'brand_control_records', 'notifications'

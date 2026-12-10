@@ -403,10 +403,31 @@ export async function testSupabaseEndpoint(
   }
 }
 
+export async function supabaseUpsertChunked(
+  config: SupabaseConfig,
+  table: string,
+  rows: Record<string, unknown>[],
+  onConflict?: string,
+  chunkSize = 200
+): Promise<{ ok: boolean; error: string | null; uploaded: number }> {
+  if (rows.length === 0) return { ok: true, error: null, uploaded: 0 };
+  let uploaded = 0;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const res = await supabaseUpsert(config, table, chunk, onConflict);
+    if (!res.ok) {
+      return { ok: false, error: res.error, uploaded };
+    }
+    uploaded += chunk.length;
+  }
+  return { ok: true, error: null, uploaded };
+}
+
 export const SUPABASE_DATA_TABLES = [
   'service_orders',
   'motorcycles',
   'customers',
+  'customer_visit_records',
   'inventory_movements',
   'inventory',
   'profeco_contracts',

@@ -27,6 +27,7 @@ import {
   AppNotification,
   NotificationCategory,
   NotificationPriority,
+  CustomerVisitRecord,
 } from '../types/crm';
 import {
   initialCustomers,
@@ -54,6 +55,7 @@ import {
   supabaseSelect,
   supabaseSelectAll,
   supabaseUpsert,
+  supabaseUpsertChunked,
   supabaseDeleteById,
   supabaseDeleteByIds,
   supabaseDeleteWhere,
@@ -98,7 +100,10 @@ import {
   rowsToBrandControlData,
   notificationToRow,
   rowToNotification,
+  customerVisitToRow,
+  rowToCustomerVisit,
 } from '../lib/supabaseMappers';
+import { buildVisitFingerprint, normalizeBranchName } from '../lib/customerVisitsExcel';
 import { subscribeToNotificationsRealtime } from '../lib/supabaseRealtime';
 import {
   playNotificationBeep,
@@ -184,6 +189,15 @@ export interface SendNotificationPayload {
   forceLocalPopup?: boolean;
 }
 
+export interface ImportCustomerVisitsResult {
+  importedVisits: number;
+  skippedDuplicates: number;
+  addedCustomers: number;
+  addedMotorcycles: number;
+  syncedToSupabase: boolean;
+  supabaseError?: string;
+}
+
 interface CRMContextType {
   role: UserRole | null;
   setRole: (role: UserRole | null) => void;
@@ -229,6 +243,17 @@ interface CRMContextType {
   addMotorcycle: (customerId: string, motorcycle: Omit<Motorcycle, 'id' | 'customerId'>) => Motorcycle;
   updateMotorcycle: (id: string, updates: Partial<Motorcycle>) => void;
   deleteMotorcycle: (id: string) => void;
+
+  // Customer Visit Records (Base Excel por Sucursal)
+  customerVisitRecords: CustomerVisitRecord[];
+  addCustomerVisitRecord: (record: Omit<CustomerVisitRecord, 'id' | 'createdAt'>) => CustomerVisitRecord;
+  updateCustomerVisitRecord: (id: string, updates: Partial<CustomerVisitRecord>) => void;
+  deleteCustomerVisitRecord: (id: string) => void;
+  deleteCustomerVisitsByBranch: (branch: string) => Promise<{ ok: boolean; error?: string }>;
+  importCustomerVisitsBulk: (
+    records: Omit<CustomerVisitRecord, 'id' | 'createdAt'>[],
+    options?: { syncToCrm?: boolean; skipDuplicates?: boolean }
+  ) => Promise<ImportCustomerVisitsResult>;
 
   // Orders
   createServiceOrder: (orderData: Partial<ServiceOrder>) => ServiceOrder;
@@ -383,6 +408,7 @@ const STORAGE_KEYS = {
   COMPLAINTS: 'crm_motos_complaints_v1',
   BRAND_CONTROL: 'crm_motos_brand_control_v1',
   NOTIFICATIONS: 'crm_motos_notifications_v1',
+  CUSTOMER_VISITS: 'crm_motos_customer_visits_v1',
   SAMPLE_CLEARED: 'crm_motos_sample_cleared',
 };
 
@@ -828,6 +854,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return sampleCleared ? { ...EMPTY_BRAND_CONTROL } : initialBrandControlData;
   });
 
+  const [customerVisitRecords, setCustomerVisitRecords] = useState<CustomerVisitRecord[]>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.CUSTOMER_VISITS);
+    if (saved) {
+      try {
+        return JSON.parse(saved) as CustomerVisitRecord[];
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    return [];
+  });
+
   // Refs para acceder siempre a la configuración más reciente en operaciones asíncronas
   const settingsRef = useRef(settings);
   useEffect(() => {
@@ -1000,6 +1038,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cmpRes,
       bcRes,
       notifRes,
+      visitRes,
     ] = await Promise.all([
       supabaseSelect<Record<string, any>>(cfg, 'staff', 'select=*&order=created_at.asc'),
       supabaseSelectAll<Record<string, any>>(cfg, 'customers', 'select=*&order=created_at.desc'),
@@ -1018,6 +1057,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supabaseSelectAll<Record<string, any>>(cfg, 'customer_complaints', 'select=*&order=date.desc'),
       supabaseSelectAll<Record<string, any>>(cfg, 'brand_control_records', 'select=*&order=created_at.desc'),
       supabaseSelect<Record<string, any>>(cfg, 'notifications', 'select=*&order=created_at.desc&limit=200'),
+      supabaseSelectAll<Record<string, any>>(cfg, 'customer_visit_records', 'select=*&order=created_at.desc'),
     ]);
 
     const filterSample = (rows: Record<string, any>[]) =>
@@ -1042,6 +1082,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (warRes.data) setBrandWarranties(filterSample(warRes.data).map(rowToWarranty));
     if (cmpRes.data) setComplaints(filterSample(cmpRes.data).map(rowToComplaint));
     if (bcRes.data) setBrandControlData(rowsToBrandControlData(filterSample(bcRes.data)));
+    if (visitRes.data) setCustomerVisitRecords(filterSample(visitRes.data).map(rowToCustomerVisit));
     if (notifRes.data) {
       const mappedNotifs = filterSample(notifRes.data).map(rowToNotification);
       if (hasHydratedNotifsRef.current) {
@@ -1828,6 +1869,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     safeSetLocalStorage(STORAGE_KEYS.BRAND_CONTROL, JSON.stringify(lightBrandControl));
   }, [brandControlData]);
 
+  useEffect(() => {
+    safeSetLocalStorage(STORAGE_KEYS.CUSTOMER_VISITS, JSON.stringify(customerVisitRecords));
+  }, [customerVisitRecords]);
+
   const setRole = (newRole: UserRole | null) => {
     if (newRole === null) {
       void logout();
@@ -2070,6 +2115,294 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updated;
       })
     );
+  };
+
+  // ============================================================================
+  // CUSTOMER VISIT RECORDS (BASE EXCEL POR SUCURSAL + SINCRONIZACIÓN CRM OPCIÓN A)
+  // ============================================================================
+  const addCustomerVisitRecord = (record: Omit<CustomerVisitRecord, 'id' | 'createdAt'>): CustomerVisitRecord => {
+    const newRec: CustomerVisitRecord = {
+      ...record,
+      branch: normalizeBranchName(record.branch || 'LA LUZ'),
+      id: `visit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setCustomerVisitRecords((prev) => [newRec, ...prev]);
+    syncUpsertBg('customer_visit_records', customerVisitToRow(newRec, false), 'id');
+    return newRec;
+  };
+
+  const updateCustomerVisitRecord = (id: string, updates: Partial<CustomerVisitRecord>) => {
+    setCustomerVisitRecords((prev) =>
+      prev.map((rec) => {
+        if (rec.id !== id) return rec;
+        const updated: CustomerVisitRecord = {
+          ...rec,
+          ...updates,
+          branch: updates.branch ? normalizeBranchName(updates.branch) : rec.branch,
+        };
+        syncUpsertBg('customer_visit_records', customerVisitToRow(updated, false), 'id');
+        return updated;
+      })
+    );
+  };
+
+  const deleteCustomerVisitRecord = (id: string) => {
+    setCustomerVisitRecords((prev) => prev.filter((r) => r.id !== id));
+    syncDeleteByIdBg('customer_visit_records', id);
+  };
+
+  const deleteCustomerVisitsByBranch = async (branch: string): Promise<{ ok: boolean; error?: string }> => {
+    const targetBranch = normalizeBranchName(branch);
+    lastLocalMutationRef.current = Date.now();
+    setCustomerVisitRecords((prev) => prev.filter((r) => normalizeBranchName(r.branch) !== targetBranch));
+    const cfg = getActiveConfig();
+    if (!cfg) return { ok: true };
+    const res = await supabaseDeleteWhere(
+      cfg,
+      'customer_visit_records',
+      `branch=eq.${encodeURIComponent(targetBranch)}`
+    );
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Error eliminando sucursal en Supabase' };
+    }
+    return { ok: true };
+  };
+
+  const importCustomerVisitsBulk = async (
+    records: Omit<CustomerVisitRecord, 'id' | 'createdAt'>[],
+    options?: { syncToCrm?: boolean; skipDuplicates?: boolean }
+  ): Promise<ImportCustomerVisitsResult> => {
+    const syncToCrm = options?.syncToCrm ?? true;
+    const skipDuplicates = options?.skipDuplicates ?? true;
+    const nowIso = new Date().toISOString();
+    const baseTs = Date.now();
+
+    const existingFingerprints = new Set(customerVisitRecords.map((r) => buildVisitFingerprint(r)));
+    const newVisits: CustomerVisitRecord[] = [];
+    let skippedDuplicates = 0;
+
+    // Estructuras para sincronizar Clientes CRM y Motos únicas (Opción A)
+    const custMapByPhone = new Map<string, Customer>();
+    const custMapByName = new Map<string, Customer>();
+    const workingCustomers = customers.map((c) => ({ ...c, motorcycleIds: [...(c.motorcycleIds || [])] }));
+    const touchedCustomersMap = new Map<string, Customer>();
+
+    const normalizePhone10 = (raw: string) => {
+      const digits = (raw || '').replace(/\D/g, '');
+      return digits.length >= 10 ? digits.slice(-10) : '';
+    };
+    const normalizeNameKey = (raw: string) =>
+      (raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const INVALID_NAME_KEYS = new Set(['', 'SIN NOMBRE', 'NO RECABADO', 'ILEGIBLE', 'INCOMPLETO', 'SIN DATOS']);
+
+    for (const c of workingCustomers) {
+      const p10 = normalizePhone10(c.phone || c.whatsapp);
+      if (p10) custMapByPhone.set(p10, c);
+      const nk = normalizeNameKey(c.fullName);
+      if (nk && !INVALID_NAME_KEYS.has(nk)) custMapByName.set(nk, c);
+    }
+
+    const motoMapByKey = new Map<string, Motorcycle>();
+    const workingMotorcycles = [...motorcycles];
+    const newMotorcycles: Motorcycle[] = [];
+    const newCustomers: Customer[] = [];
+
+    const makeMotoKey = (custId: string, brand: string, model: string) =>
+      `${custId}::${normalizeNameKey(brand)}::${normalizeNameKey(model)}`;
+
+    for (const m of workingMotorcycles) {
+      motoMapByKey.set(makeMotoKey(m.customerId, m.brand, m.model), m);
+    }
+
+    records.forEach((raw, idx) => {
+      const branch = normalizeBranchName(raw.branch || 'LA LUZ');
+      const fp = buildVisitFingerprint({
+        branch,
+        folio: raw.folio || '',
+        visitDate: raw.visitDate || '',
+        phone: raw.phone || '',
+        customerName: raw.customerName || '',
+        brand: raw.brand || '',
+        model: raw.model || '',
+      });
+
+      if (skipDuplicates && existingFingerprints.has(fp)) {
+        skippedDuplicates++;
+        return;
+      }
+      existingFingerprints.add(fp);
+
+      let linkedCustomerId = raw.customerId;
+      let linkedMotorcycleId = raw.motorcycleId;
+
+      if (syncToCrm) {
+        const p10 = normalizePhone10(raw.phone);
+        const nk = normalizeNameKey(raw.customerName);
+        const hasValidIdentity = Boolean(p10) || (Boolean(nk) && !INVALID_NAME_KEYS.has(nk));
+
+        if (hasValidIdentity) {
+          let matchedCust = (p10 ? custMapByPhone.get(p10) : undefined) || (nk ? custMapByName.get(nk) : undefined);
+
+          if (!matchedCust) {
+            const newCustId = `cust-imp-${baseTs}-${idx}`;
+            matchedCust = {
+              id: newCustId,
+              fullName: raw.customerName?.trim() || `Cliente ${p10}`,
+              phone: p10 || raw.phone || '',
+              whatsapp: p10 || raw.phone || '',
+              email: '',
+              address: `Sucursal ${branch}`,
+              createdAt: nowIso,
+              motorcycleIds: [],
+            };
+            workingCustomers.unshift(matchedCust);
+            newCustomers.push(matchedCust);
+            touchedCustomersMap.set(matchedCust.id, matchedCust);
+            if (p10) custMapByPhone.set(p10, matchedCust);
+            if (nk && !INVALID_NAME_KEYS.has(nk)) custMapByName.set(nk, matchedCust);
+          } else if (p10 && !normalizePhone10(matchedCust.phone)) {
+            matchedCust.phone = p10;
+            matchedCust.whatsapp = matchedCust.whatsapp || p10;
+            custMapByPhone.set(p10, matchedCust);
+            touchedCustomersMap.set(matchedCust.id, matchedCust);
+          }
+
+          linkedCustomerId = matchedCust.id;
+
+          const cleanBrand = (raw.brand || '').trim().toUpperCase();
+          const cleanModel = (raw.model || '').trim();
+          if (cleanBrand || cleanModel) {
+            const mKey = makeMotoKey(matchedCust.id, cleanBrand || 'SIN MARCA', cleanModel || 'SIN MODELO');
+            let matchedMoto = motoMapByKey.get(mKey);
+            if (!matchedMoto) {
+              const parsedKm = parseInt((raw.kms || '').replace(/\D/g, ''), 10);
+              const ccMatch = cleanModel.match(/\b(\d{2,4})\b/);
+              const newMotoId = `moto-imp-${baseTs}-${idx}`;
+              matchedMoto = {
+                id: newMotoId,
+                customerId: matchedCust.id,
+                brand: cleanBrand || 'SIN MARCA',
+                model: cleanModel || 'SIN MODELO',
+                year: new Date().getFullYear(),
+                displacement: ccMatch ? `${ccMatch[1]}cc` : '',
+                color: '',
+                plate: 'S/P',
+                vin: '',
+                currentMileage: Number.isFinite(parsedKm) && parsedKm < 1000000 ? parsedKm : 0,
+                lastServiceDate: raw.visitDate || undefined,
+              };
+              workingMotorcycles.unshift(matchedMoto);
+              newMotorcycles.push(matchedMoto);
+              motoMapByKey.set(mKey, matchedMoto);
+              if (!matchedCust.motorcycleIds.includes(newMotoId)) {
+                matchedCust.motorcycleIds = [...matchedCust.motorcycleIds, newMotoId];
+                touchedCustomersMap.set(matchedCust.id, matchedCust);
+              }
+            }
+            linkedMotorcycleId = matchedMoto.id;
+          }
+        }
+      }
+
+      const visitRec: CustomerVisitRecord = {
+        id: `visit-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        branch,
+        customerName: (raw.customerName || 'SIN NOMBRE').trim(),
+        phone: (raw.phone || '').trim(),
+        brand: (raw.brand || '').trim(),
+        model: (raw.model || '').trim(),
+        kms: (raw.kms || '').trim(),
+        visitDate: (raw.visitDate || '').trim(),
+        folio: (raw.folio || '').trim(),
+        notes: raw.notes?.trim() || undefined,
+        customerId: linkedCustomerId,
+        motorcycleId: linkedMotorcycleId,
+        createdAt: nowIso,
+      };
+      newVisits.push(visitRec);
+    });
+
+    if (newVisits.length === 0) {
+      return {
+        importedVisits: 0,
+        skippedDuplicates,
+        addedCustomers: 0,
+        addedMotorcycles: 0,
+        syncedToSupabase: true,
+      };
+    }
+
+    lastLocalMutationRef.current = Date.now();
+    setCustomerVisitRecords((prev) => [...newVisits, ...prev]);
+    if (touchedCustomersMap.size > 0) {
+      setCustomers(workingCustomers);
+    }
+    if (newMotorcycles.length > 0) {
+      setMotorcycles(workingMotorcycles);
+    }
+
+    const cfg = getActiveConfig();
+    if (!cfg) {
+      return {
+        importedVisits: newVisits.length,
+        skippedDuplicates,
+        addedCustomers: newCustomers.length,
+        addedMotorcycles: newMotorcycles.length,
+        syncedToSupabase: false,
+        supabaseError: 'Supabase no está configurado en este dispositivo (guardado solo local).',
+      };
+    }
+
+    const errors: string[] = [];
+
+    if (touchedCustomersMap.size > 0) {
+      const custRows = Array.from(touchedCustomersMap.values()).map((c) => customerToRow(c, false));
+      const cRes = await supabaseUpsertChunked(cfg, 'customers', custRows, 'id', 200);
+      if (!cRes.ok) errors.push(`customers: ${cRes.error}`);
+    }
+
+    if (newMotorcycles.length > 0) {
+      const motoRows = newMotorcycles.map((m) => motorcycleToRow(m, false));
+      const mRes = await supabaseUpsertChunked(cfg, 'motorcycles', motoRows, 'id', 200);
+      if (!mRes.ok) errors.push(`motorcycles: ${mRes.error}`);
+    }
+
+    const visitRows = newVisits.map((v) => customerVisitToRow(v, false));
+    const vRes = await supabaseUpsertChunked(cfg, 'customer_visit_records', visitRows, 'id', 200);
+    if (!vRes.ok) {
+      errors.push(`customer_visit_records: ${vRes.error}`);
+    }
+
+    lastLocalMutationRef.current = Date.now();
+
+    if (errors.length > 0) {
+      const combined = errors.join(' | ');
+      setLastSyncError(`Error sincronizando importación Excel: ${combined}`);
+      return {
+        importedVisits: newVisits.length,
+        skippedDuplicates,
+        addedCustomers: newCustomers.length,
+        addedMotorcycles: newMotorcycles.length,
+        syncedToSupabase: false,
+        supabaseError: combined,
+      };
+    }
+
+    setLastSyncError(null);
+    return {
+      importedVisits: newVisits.length,
+      skippedDuplicates,
+      addedCustomers: newCustomers.length,
+      addedMotorcycles: newMotorcycles.length,
+      syncedToSupabase: true,
+    };
   };
 
   // ============================================================================
@@ -3841,6 +4174,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBrandWarranties([]);
     setComplaints([]);
     setBrandControlData({ ...EMPTY_BRAND_CONTROL });
+    setCustomerVisitRecords([]);
     setRawNotifications([]);
     setFloatingNotifications([]);
     setStaff(nextStaff);
@@ -3997,6 +4331,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addMotorcycle,
         updateMotorcycle,
         deleteMotorcycle,
+        customerVisitRecords,
+        addCustomerVisitRecord,
+        updateCustomerVisitRecord,
+        deleteCustomerVisitRecord,
+        deleteCustomerVisitsByBranch,
+        importCustomerVisitsBulk,
         createServiceOrder,
         updateServiceOrder,
         deleteServiceOrder,
